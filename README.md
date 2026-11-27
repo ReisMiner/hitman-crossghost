@@ -92,8 +92,10 @@ and offsets, check them against the installed executables (no game launch):
 python scripts/verify-game-build.py --epic '<Epic>\Retail\HITMAN3.exe' --steam '<Steam>\Retail\HITMAN3.exe'
 ```
 
-`kGameVersion` in `game_build.h` is also the build the room service accepts, so
-the CrossGhost server's `ghostRooms/service.mjs` must be updated and redeployed alongside.
+The room service does not check the game version, so game updates need no
+server change. It only checks the room protocol version (`kProtocol` in
+`src/net/room_client.cpp`, `PROTOCOL` in the server's `ghostRooms/service.mjs`),
+which changes only when the room protocol itself does.
 
 ## Build
 

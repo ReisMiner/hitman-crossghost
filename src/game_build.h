@@ -1,8 +1,7 @@
 #pragma once
 
 // Identifies the running HITMAN executable. Every offset in this project is
-// only valid for these exact HITMAN 3.290.1.0 builds (2026-11-03 patch; same
-// size, PE timestamp and addresses as the 2026-10-30 builds, only the hash changed).
+// only valid for these exact HITMAN 3.300.0.0 builds (2026-11-26 patch).
 
 #include <string>
 #include <string_view>
@@ -10,11 +9,11 @@
 namespace ghost {
 
 inline constexpr std::string_view kEpicSha256 =
-    "a63b678253965d037b497a53858a74cc2196184df5661c5385fc9bf9fc45ee82";
+    "4e2dfc5c8894be15b49bb2f034d069f3359fa9dcd31cdbb3879c84fc07b5701a";
 inline constexpr std::string_view kSteamSha256 =
-    "0a337c7979a48b1c2d2e4cf7e80a63bf634c527b6bd301dfe46db8bb7f977b52";
+    "cdf33ee65c0cd511632428c768fe83916a6f943de7a290096ae7f999afc1d74e";
 
-inline constexpr char kGameVersion[] = "3.290.1.0";
+inline constexpr char kGameVersion[] = "3.300.0.0";
 
 enum class Storefront { Unsupported, Epic, Steam };
 

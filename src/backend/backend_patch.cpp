@@ -15,7 +15,7 @@
 namespace ghost {
 namespace {
 
-// Patch sites (RVAs) in each HITMAN 3.290.1 build, derived from LocalGhost signatures.
+// Patch sites (RVAs) in each HITMAN 3.300.0 build, derived from LocalGhost signatures.
 struct BackendLayout {
     uintptr_t domain;    // ZConfigString with the backend host name (256-byte buffer)
     uintptr_t auth1;     // jne skipping the custom-backend authentication path
@@ -26,8 +26,8 @@ struct BackendLayout {
     uintptr_t dynamic;   // "use dynamic resources" flag
 };
 
-constexpr BackendLayout kEpicLayout{0x2361ac8, 0xcc23dc, 0xcc2412, 0xff68cd, 0x1ed0f50, 0xce910d, 0x3c0dd88};
-constexpr BackendLayout kSteamLayout{0x236d668, 0xcc20cc, 0xcc2102, 0xff8e7d, 0x1edb650, 0xce8ebd, 0x3c1af08};
+constexpr BackendLayout kEpicLayout{0x236bce8, 0xcc704c, 0xcc7082, 0xffd57d, 0x1ed9cf8, 0xceddbd, 0x3c18e88};
+constexpr BackendLayout kSteamLayout{0x2378878, 0xcc6d2c, 0xcc6d62, 0xfffb1d, 0x1ee4388, 0xcedb5d, 0x3c272c8};
 
 using Bytes = std::vector<uint8_t>;
 
