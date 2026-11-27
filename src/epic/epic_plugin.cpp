@@ -44,7 +44,7 @@ rooms::Client g_room;
 DeferredRoomClose g_roomClose;
 Guest g_guest(g_room, g_roomClose);
 
-std::string g_gameVersion;                   // e.g. "3.290.1.0", sent as HostGameVersion
+std::string g_gameVersion;                   // e.g. "3.300.0.0", sent as HostGameVersion
 std::atomic<bool> g_hostLobbyActive{false};  // a LocalHost lobby is running
 void* g_observedHostState = nullptr;
 std::atomic<void*> g_rakPeer{nullptr};       // RakPeer after a successful Startup

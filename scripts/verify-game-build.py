@@ -235,13 +235,14 @@ TABLES = {
     "kNetworkConnectedVtable": ("ZNetworkState_Connected", 0, False),
     "kRakPeerVtable": ("RakPeer", 0, False),
     "kRakNetSocketVtable": ("RNS2_Windows", 0, False),
-    # Observed live in 3.290.1: RNS2_Windows +0x80 holds the primary (COL offset 0) pointer.
+    # Observed live in 3.290.1 (3.300.0 still clears +0x80 in the inline RNS2_Windows
+    # constructor): RNS2_Windows +0x80 holds the primary (COL offset 0) pointer.
     "kEpicSocketOverrideVtable": ("SocketLayerOverride", 0, True),
     "kReplicaManagerVtable": ("ReplicaManager3", 0, True),
     "kSteamLobbyManagerVtable": ("ZGameLobbyManagerSteam", 0, False),
 }
 DATA = {"kNetworkStatePointer", "kUIStateMachineRoot", "kInviteDelegates", "kNetworkManager",
-        "kNetworkContextPointer"}
+        "kNetworkContextPointer", "kNetworkObject"}
 FIELDS = {"kUIStateMachineOffset", "kUIContextOffset"}
 SPECIAL = {"kCodeStart", "kCodeEnd", "kSteamApiRunCallbacksImport"}
 
@@ -258,28 +259,29 @@ def check_table(pe, name, rva):
     return f"{actual}, COL offset {displacement}" + (f", base {expected}" if inherited else "")
 
 
-# Reviewed Epic 3.290.1 leaves, deliberately independent of game_build.h: a new
+# Reviewed Epic 3.300.0 leaves, deliberately independent of game_build.h: a new
 # supported hash must not silently inherit exceptions reviewed for this image.
-# Idle/LocalHost pseudocode is retained in build/game-update-3.290.1/epic-evidence.json:
-# ev_264073a597a60a15800c313166143e4649b093b81f2e41625c53dab77e29902b
-# ev_c5a3333463eaa88638820ee70ba1f599ffcf13588bc6ab722754e3942d84ca73
-# The reviewed Update slot is 10, including LocalHost's unhooked helper. These
-# checks establish hash-bound, RTTI-identified vtable entry boundaries; they do
-# not infer complete bodies from padding or assert execution of the functions.
-# 2026-11-03: Epic patch a63b6782... has the same size, PE timestamp, section
-# layout and bytes at all three leaves (slot 10 unchanged); NAT body digest still matches.
-REVIEWED_EPIC_SHA256 = "a63b678253965d037b497a53858a74cc2196184df5661c5385fc9bf9fc45ee82"
+# 3.290.1 Idle/LocalHost pseudocode is retained in build/game-update-3.290.1/epic-evidence.json
+# (ev_264073a5..., ev_c5a33334...). The 3.300.0 leaves were re-reviewed from
+# disassembly: Idle's slot 10 still switches on request 2/3/4 and returns the
+# same transition type hashes (0x44f8c95, 0xd82d158, 0x97e2a2f); LocalHost's
+# slot 10 still leaves on request 1 (hash 0xce0ccde); ZLobbyConnected's slot 10
+# is the generic "no transition" leaf. These checks establish hash-bound,
+# RTTI-identified vtable entry boundaries; they do not infer complete bodies
+# from padding or assert execution of the functions.
+REVIEWED_EPIC_SHA256 = "4e2dfc5c8894be15b49bb2f034d069f3359fa9dcd31cdbb3879c84fc07b5701a"
 REVIEWED_EPIC_VTABLE_LEAVES = {
-    "kLobbyIdleUpdate": (0x10077c0, "kLobbyIdleVtable", 10),
-    "kLocalHostUpdate": (0x10140b0, "kLocalHostVtable", 10),
-    "kConnectedUpdate": (0x1139a0, "kConnectedVtable", 10),
+    "kLobbyIdleUpdate": (0x100e470, "kLobbyIdleVtable", 10),
+    "kLocalHostUpdate": (0x101ad60, "kLocalHostVtable", 10),
+    "kConnectedUpdate": (0x113bd0, "kConnectedVtable", 10),
 }
-# NAT body extent [0xc53d80, 0xc53dd3) was supplied from reviewed assembly;
-# pseudocode: ev_b0cc5cd2fbf4213dd772abb4201aec0ddb6d4adabccbd897f1de5d2d5883ae8f.
+# NAT body extent [0xc57500, 0xc57553): the 3.290.1 body (pseudocode
+# ev_b0cc5cd2...) found again in 3.300.0 by its unique masked shape below; only
+# the RIP-relative displacements differ, so the exact digest was re-taken.
 # The full 83-byte shape masks ONLY the five RIP-relative data displacements.
 # All instructions, short branches and both returns are fixed. The complete body
 # also has an exact digest, so even a masked operand change fails verification.
-NAT_BODY_SHA256 = "c7cd2af8dedf08e81f4157d63181324f8b2793a5fb88df31bce4a6caf5745fd1"
+NAT_BODY_SHA256 = "34a9733b57f55c366bce9386dcef0394b299fef3188f2e1695ea6fa3753034c5"
 NAT_BODY_SHAPE = (
     "48 8b 0d ?? ?? ?? ?? 4c 8b 05 ?? ?? ?? ?? 48 8b c1 48 c1 e8 3e a8 01 "
     "74 1d 0f b6 c1 48 8d 15 ?? ?? ?? ?? 48 8d 0c c2 48 2b ca 48 c1 f9 03 "
@@ -289,7 +291,7 @@ NAT_BODY_SHAPE = (
 
 
 def check_nat_body(pe, rva):
-    require(rva == 0xc53d80, "NAT leaf RVA differs from reviewed boundary 0xc53d80")
+    require(rva == 0xc57500, "NAT leaf RVA differs from reviewed boundary 0xc57500")
     body = pe.bytes(rva, 83)
     require(hashlib.sha256(body).hexdigest() == NAT_BODY_SHA256,
             "NAT leaf complete 83-byte body digest mismatch")
@@ -325,7 +327,7 @@ def check_code(pe, store, name, addresses, digest):
         return check_rakpeer_startup(pe, rva)
     if store != "epic" or name not in {*REVIEWED_EPIC_VTABLE_LEAVES, "kHostNatCheck"}:
         return pe.code_start(rva)
-    require(digest == REVIEWED_EPIC_SHA256, "reviewed leaf requires the reviewed Epic 3.290.1 image SHA256")
+    require(digest == REVIEWED_EPIC_SHA256, "reviewed leaf requires the reviewed Epic 3.300.0 image SHA256")
     pe.code_boundary(rva)  # Still reject non-code, .pdata interiors and unpadded leaves.
     if name == "kHostNatCheck":
         return check_nat_body(pe, rva)
