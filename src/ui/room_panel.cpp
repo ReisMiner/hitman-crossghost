@@ -29,9 +29,12 @@ RoomPanelAction DrawRoomPanel(const RoomPanelState& state, std::string& joinCode
     const float joinWidth = ImGui::GetFontSize() * 6.0f;
     ImGui::BeginDisabled(!state.canJoin);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - joinWidth - ImGui::GetStyle().ItemSpacing.x);
-    ImGui::InputTextWithHint("##RoomCode", "Room code", codeInput, 6, ImGuiInputTextFlags_CharsDecimal);
+    // Enter in the field acts like the Join button.
+    const bool enterPressed = ImGui::InputTextWithHint("##RoomCode", "Room code", codeInput, 6,
+        ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
-    if (ImGui::Button("Join", ImVec2(joinWidth, 0))) {
+    const bool joinClicked = ImGui::Button("Join", ImVec2(joinWidth, 0));
+    if (joinClicked || enterPressed) {
         joinCode = codeInput;
         action = RoomPanelAction::Join;
     }

@@ -6,38 +6,7 @@ of the CrossGhost Assets mod.
 
 ## Installation and Usage for Gamers
 
-To play ghost mode with crossplay enabled, you'll need the following requirements installed. Consult the respective installation guide for each of those:
-
-- [Simple Mod Framework](https://www.nexusmods.com/hitman3/mods/200)
-- [ZHMModSDK](https://github.com/OrfeasZ/ZHMModSDK)
-- [CrossGhost Assets](https://git.ramon.cc/ramon/crossghost-assets/releases/latest) (`ramoncc.CrossGhostAssets`) deployed with SMF
-- CrossGhost.dll downloaded from the [release page](https://git.ramon.cc/ramon/crossghost/releases/latest) and copied into `<Hitman Install Folder>/Retail/mods/`
-- The old LocalGhost Patcher is **NOT NEEDED!**
-
-### Activating and Disabling the Mod
-
-Activating the mod is easily done by opening the ZHMModSDK Interface by pressing <kbd>insert</kbd>. Then open the mod list and enable CrossGhost.
-
-When toggling the mod on or off, you will **need to restart the game** for smooth operation. It can get buggy otherwise.
-
-### Hosting a lobby
-
-To host a lobby, follow these steps:
-
-1. Open Ghost Mode from main menu
-2. Go to Invite Player to the right and select a map
-3. When in the lobby, press <kbd>insert</kbd> to open ZHMModSDK and click the Host Button in the CrossGhost mod.
-4. Send the 5 Digit code to your friend.
-5. Both players press ready in Hitman and the match will begin.
-
-### Joining a lobby
-
-To join a lobby, follow these steps:
-
-1. Open Ghost Mode from main menu
-2. Press <kbd>insert</kbd> to open ZHMModSDK and enter the 5 Digit Code in the Text field from the CrossGhost mod.
-3. Click join and wait a few seconds until you're in the lobby and can see the other player.
-4. Ready up, when you're ready. The match will begin when both players are ready.
+For instructions visit: https://hitmanghost.ramon.cc
 
 ## How it works
 
