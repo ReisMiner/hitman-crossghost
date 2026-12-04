@@ -301,4 +301,15 @@ void Deactivate() {
 
 bool Active() { return g_active.load(std::memory_order_acquire); }
 
+bool OwnsApp(uint32_t appId) {
+    // The game's own interface version (HITMAN3.exe uses STEAMAPPS_INTERFACE_VERSION009).
+    void* apps = SteamInterface("SteamAPI_SteamApps_v009", "STEAMAPPS_INTERFACE_VERSION009");
+    HMODULE steam = GetModuleHandleW(L"steam_api64.dll");
+    using IsSubscribedApp = bool(__cdecl*)(void*, uint32_t);
+    const auto isSubscribedApp = steam
+        ? reinterpret_cast<IsSubscribedApp>(GetProcAddress(steam, "SteamAPI_ISteamApps_BIsSubscribedApp"))
+        : nullptr;
+    return apps == nullptr || isSubscribedApp == nullptr || isSubscribedApp(apps, appId);
+}
+
 } // namespace ghost::steam::shim

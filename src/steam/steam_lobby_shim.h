@@ -31,4 +31,8 @@ void Activate(metadata::Fields hostLobbyData);
 void Deactivate();
 bool Active();
 
+// Whether this Steam account owns the app (e.g. a DLC). True when Steam cannot
+// be asked: joining then fails at Install() anyway.
+bool OwnsApp(uint32_t appId);
+
 } // namespace ghost::steam::shim

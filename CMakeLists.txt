@@ -49,6 +49,7 @@ target_compile_definitions(GhostNet PRIVATE
 add_library(CrossGhost SHARED
     src/plugin_entry.cpp
     src/game_build.cpp
+    src/main_menu.cpp
     src/backend/backend_patch.cpp
     src/common/memory.cpp
     src/common/sha256.cpp

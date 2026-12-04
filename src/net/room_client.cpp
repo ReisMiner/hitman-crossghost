@@ -310,7 +310,7 @@ struct Client::Impl {
                         if (packet.kind == Kind::Ack && !acknowledged) {
                             acknowledged = true;
                             std::lock_guard lock(mutex);
-                            snapshot = {State::Ready, host ? "Room ready; share the code" : "Room connected; joining native lobby",
+                            snapshot = {State::Ready, host ? "Room ready! Share the code." : "Room connected! Joining lobby.",
                                 credentials.at("RoomCode"), "127.0.0.1:" + std::to_string(local[0].Port()),
                                 credentials.at("BackendUrl")};
                         }

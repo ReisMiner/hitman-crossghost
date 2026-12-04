@@ -17,6 +17,7 @@
 #include "common/native_lobby.h"
 #include "epic/epic_guest.h"
 #include "epic/epic_offsets.h"
+#include "main_menu.h"
 #include "net/deferred_room_close.h"
 #include "net/host_proxy.h"
 #include "net/room_client.h"
@@ -386,6 +387,7 @@ bool InstallHooks() {
 class EpicPlugin final : public IPluginInterface {
 public:
     ~EpicPlugin() override {
+        StopMainMenuTracking(this);
         g_room.Stop();
         g_guest.Stop();
         if (g_observedHostState != nullptr) SetHostLobbyObserver(g_observedHostState, false);
@@ -396,6 +398,7 @@ public:
 
     void Init() override {
         m_backendReady = m_backend.Apply(Storefront::Epic);
+        StartMainMenuTracking(this);
         g_gameVersion = ReadGameVersion();
         // The room client delivers guest traffic here; native RakNet keeps UDP 30000.
         StartHostProxy(kHostProxyPort);
@@ -404,6 +407,7 @@ public:
 
     void OnEngineInitialized() override {
         m_backendReady = m_backend.Apply(Storefront::Epic);
+        SyncMainMenuState();
         if (!g_hooksInstalled.load(std::memory_order_acquire)) InstallHooks();
     }
 
@@ -411,18 +415,21 @@ public:
 
     void OnDrawMenu() override {
         const bool hooks = g_hooksInstalled.load(std::memory_order_acquire);
-        ui::RoomPanelState panel{"Epic — host or join a cross-store lobby"};
+        ui::RoomPanelState panel;
         panel.notice = hooks ? "" : "Unsupported game version; crossplay is disabled.";
-        panel.backendStatus = m_backend.Status();
+        if (!m_backendReady) panel.backendError = m_backend.Status();
         panel.room = g_room.Get();
         const bool busy = rooms::IsBusy(panel.room.state);
-        panel.canHost = m_backendReady && IsHostLobbyReady() && !busy;
-        if (hooks && !busy && !panel.canHost) {
+        const char* menuBlocker = MainMenuBlocker();
+        panel.canHost = !menuBlocker && m_backendReady && IsHostLobbyReady() && !busy;
+        if (hooks && !busy && menuBlocker) {
+            panel.notice = menuBlocker;
+        } else if (hooks && !busy && !panel.canHost) {
             panel.notice = HostLobbyBlocker();
             const char* transport = g_transportIssue.load();
             if (panel.notice.ends_with("transport") && transport[0]) panel.notice += std::string(" (") + transport + ")";
         }
-        panel.canJoin = m_backendReady && hooks && !busy;
+        panel.canJoin = !menuBlocker && m_backendReady && hooks && !busy;
         panel.showClose = busy;
 
         std::string code;

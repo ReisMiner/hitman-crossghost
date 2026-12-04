@@ -2,6 +2,7 @@
 
 #include "net/lobby_metadata.h"
 
+#include <cstdint>
 #include <string_view>
 
 namespace ghost {
@@ -47,6 +48,52 @@ inline void FillContractFromPreset(metadata::Fields& fields) {
             return;
         }
     }
+}
+
+// The Steam DLC that unlocks a room's map; app 0 when the map needs none or is
+// unknown. A contract names its location in Metadata.Entitlements on the
+// CrossGhost server, and the game unlocks each location with one Steam app
+// (HITMAN3.exe 3.300, ZPackageManagerSteam). Miami, Santa Fortuna and the ICA
+// Facility need none. Sapienza (app 3345740) is not checked: the server never
+// lists that app, so the game may not count it either.
+struct SteamDlc {
+    uint32_t app = 0;
+    std::string_view name;
+};
+
+inline SteamDlc SteamDlcForMap(const metadata::Fields& fields) {
+    metadata::Fields resolved = fields;
+    FillContractFromPreset(resolved);  // keeps a contract the host chose
+    const auto contract = resolved.find("ContractId");
+    if (contract == resolved.end()) return {};
+
+    constexpr std::string_view h1 = "the HITMAN 1 Access Pass";
+    constexpr std::string_view h2 = "the HITMAN 2 Access Pass";
+    constexpr std::string_view h2Expansion = "the HITMAN 2 Expansion Access Pass";
+    struct Map { std::string_view contract; SteamDlc dlc; };
+    static constexpr Map maps[] = {
+        {"59d1caab-2056-4f4b-a921-9958ef0a88eb", {1843460, h1}}, // Paris
+        {"bc3b7358-7226-4061-860f-5896e4b2906c", {1843460, h1}}, // Marrakesh
+        {"a13c32cc-d337-4b1e-a996-412469c01695", {1843460, h1}}, // Bangkok
+        {"581504c1-6336-4f9c-b53f-16a6436e199a", {1843460, h1}}, // Colorado
+        {"006117fc-4c7b-4053-9a43-410a9fa7f7f1", {1843460, h1}}, // Hokkaido
+        {"8fcf8f5d-0fe9-47d7-bff3-d747d0cd1e89", {1829592, h2}}, // Hawke's Bay
+        {"611afe7f-e150-4098-9858-db16ec2a125f", {1829592, h2}}, // Mumbai
+        {"38d4803c-2622-47ba-8e57-a3d3fb10e025", {1829592, h2}}, // Whittleton Creek
+        {"c4a70bbe-7f67-43ea-9e9d-b3184a61b8a5", {1829592, h2}}, // Isle of Sgail
+        {"5352638d-41e4-4761-845b-5a963c172af2", {1829590, h2Expansion}}, // New York
+        {"5e895adf-9879-44d9-b43f-13bb24e897bc", {1829590, h2Expansion}}, // Haven Island
+        {"30eaeec0-11cb-4178-8bc8-40da3568fafc", {1829605, "HITMAN 3 - Dubai"}}, // Dubai
+        {"a608f1e4-4e4e-4ac0-a57d-b14b4bf69e7f", {1829605, "HITMAN 3 - Dubai"}}, // Ambrose Island
+        {"9b7d0445-4e4a-4534-b788-8365ac616976", {1829604, "HITMAN 3 - Dartmoor"}}, // Dartmoor
+        {"5f0cc0b6-9dfa-4ad9-9f27-01d68e083516", {1829603, "HITMAN 3 - Berlin"}}, // Berlin
+        {"cddcc656-3a85-4d60-b8b5-1e0dd55fcfb2", {1829602, "HITMAN 3 - Chongqing"}}, // Chongqing
+        {"336c4701-f6c8-4161-aebb-3de84c6eb696", {1829601, "HITMAN 3 - Mendoza"}}, // Mendoza
+    };
+    for (const auto& map : maps) {
+        if (contract->second == map.contract) return map.dlc;
+    }
+    return {};
 }
 
 } // namespace ghost

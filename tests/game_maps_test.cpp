@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 void Require(bool condition, const char* message) {
@@ -62,6 +63,36 @@ int main() {
         Fields empty;
         FillContractFromPreset(empty);
         Require(empty.empty(), "missing metadata remains untouched");
+
+        // Steam DLC per map: the product HITMAN3.exe (Steam) checks for the location.
+        using ghost::SteamDlcForMap;
+        const auto app = [](Fields fields) { return SteamDlcForMap(fields).app; };
+        const std::pair<const char*, uint32_t> dlcs[] = {
+            {"566ec2b6-27d4-4ade-b38e-7a63877724aa", 0},       // ICA Facility: free
+            {"59d1caab-2056-4f4b-a921-9958ef0a88eb", 1843460}, // Paris
+            {"457f18d3-0075-4a3c-aab0-bded15748138", 0},       // Sapienza: not checked
+            {"8fcf8f5d-0fe9-47d7-bff3-d747d0cd1e89", 1829592}, // Hawke's Bay
+            {"d72d7cc9-ee26-4c7d-857a-75abdc9ccb61", 0},       // Miami preset: contract lists none
+            {"f5d7c89d-1428-42b2-b3cb-acaa036e246d", 0},       // Santa Fortuna preset
+            {"5352638d-41e4-4761-845b-5a963c172af2", 1829590}, // New York
+            {"5e895adf-9879-44d9-b43f-13bb24e897bc", 1829590}, // Haven Island
+            {"a608f1e4-4e4e-4ac0-a57d-b14b4bf69e7f", 1829605}, // Ambrose Island: Dubai's DLC
+            {"336c4701-f6c8-4161-aebb-3de84c6eb696", 1829601}, // Mendoza
+        };
+        for (const auto& [preset, dlc] : dlcs) {
+            Require(app({{"PresetId", preset}}) == dlc, "preset maps to its Steam DLC");
+        }
+        for (const auto& [preset, contract] : expected) {
+            Require(app({{"PresetId", preset}}) == app({{"ContractId", contract}}), "preset and its contract agree");
+        }
+        Require(app({{"PresetId", "c853e7e4-a3e3-451d-8f77-2e3e62e9954e"}}) == 0, "Random Map without a contract is unknown");
+        Require(app({{"PresetId", "c853e7e4-a3e3-451d-8f77-2e3e62e9954e"},
+                     {"ContractId", "5e895adf-9879-44d9-b43f-13bb24e897bc"}}) == 1829590, "Random Map uses the host's contract");
+        Require(app({{"PresetId", "59d1caab-2056-4f4b-a921-9958ef0a88eb"},
+                     {"ContractId", "5352638d-41e4-4761-845b-5a963c172af2"}}) == 1829590, "the host's contract wins over the preset");
+        Require(app({}) == 0 && app({{"ContractId", "unknown"}}) == 0, "unknown maps need nothing");
+        Require(SteamDlcForMap({{"ContractId", "5352638d-41e4-4761-845b-5a963c172af2"}}).name ==
+            "the HITMAN 2 Expansion Access Pass", "the refusal names the DLC");
         std::cout << "Map fallback tests passed\n";
         return 0;
     } catch (const std::exception& error) {

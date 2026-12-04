@@ -162,7 +162,7 @@ bool IsHostLobbyReady() {
 
 std::string HostLobbyBlocker() {
     std::lock_guard lock(g_lobby.mutex);
-    if (!g_lobby.lobbyActive) return "Host: waiting for a native host lobby (open Ghost Mode and choose a map)";
+    if (!g_lobby.lobbyActive) return "Waiting for lobby";
     if (!g_lobby.transportReady) return "Host: waiting for the lobby's UDP transport";
     const std::string missing = metadata::Missing(g_lobby.fields);
     return missing.empty() ? std::string() : "Host: waiting for lobby data: " + missing;

@@ -16,6 +16,8 @@
 #include "backend/backend_patch.h"
 #include "common/memory.h"
 #include "common/native_lobby.h"
+#include "game_maps.h"
+#include "main_menu.h"
 #include "net/deferred_room_close.h"
 #include "net/host_proxy.h"
 #include "net/metadata_fetcher.h"
@@ -44,9 +46,10 @@ DeferredRoomClose g_roomClose;
 net::MetadataFetcher g_metadata;
 std::atomic<bool> g_hooksInstalled{false};
 
-// Status line shown in the UI.
+// The panel's notice: only what the player must act on, such as a refused or
+// failed join. The room status line shows progress, as in the Epic build.
 std::mutex g_statusMutex;
-std::string g_status = "not checked";
+std::string g_status;
 
 void SetStatus(const std::string& message) {
     std::lock_guard lock(g_statusMutex);
@@ -177,7 +180,6 @@ void __fastcall LocalHostEnterDetour(void* self) {
     g_hooks.localHostEnter.Original<VoidMethod>()(self);
     g_hostActive.store(true, std::memory_order_release);
     ObserveHostLobby(self);
-    SetStatus("Steam host lobby created; waiting for map metadata");
 }
 
 void __fastcall LocalHostExitDetour(void* self) {
@@ -185,7 +187,6 @@ void __fastcall LocalHostExitDetour(void* self) {
     EndHostLobby();
     g_roomClose.Schedule();
     g_hooks.localHostExit.Original<VoidMethod>()(self);
-    SetStatus("Steam host lobby closed");
 }
 
 // Room codes replace Steam invites, and a local-host lobby has no Steam lobby
@@ -223,44 +224,48 @@ void DispatchInvite() {
     ZString details[2] = {ZString(std::string_view("")), ZString(std::string_view(""))};
     using Dispatch = void(__fastcall*)(void*, ZString*, ZString*);
     GameFunction<Dispatch>(rva::kInviteDispatcher)(nullptr, &lobbyId, details);
-    SetStatus("Native invite queued: lobby=0; awaiting UI prerequisites");
 }
 
 void StartMetadataFetch() {
     if (!InviteHandlerReady()) {
-        SetStatus("Join unavailable: native UI invite handler is not registered");
+        SetStatus("Open the Ghost Mode menu before joining.");
         ResetSession();
         return;
     }
     std::string error;
     if (!g_metadata.Start(g_tunnelEndpoint, error)) {
-        SetStatus("Metadata: " + error);
+        SetStatus("Could not join. Try again.");
         ResetSession();
         return;
     }
-    SetStatus("Fetching current lobby metadata from " + g_tunnelEndpoint);
 }
 
 void PollMetadata() {
     metadata::Fields fields;
     switch (g_metadata.Poll(fields)) {
         case net::MetadataFetcher::Progress::Pending:
-            return;
         case net::MetadataFetcher::Progress::WaitingChanged:
-            SetStatus("Metadata waiting: " + g_metadata.Waiting());
             return;
         case net::MetadataFetcher::Progress::TimedOut:
-            SetStatus("Metadata timed out: " +
-                (g_metadata.Waiting().empty() ? std::string("host lobby is not responding") : g_metadata.Waiting()));
+            SetStatus("The host's lobby did not respond. Try again.");
             ResetSession();
             return;
         case net::MetadataFetcher::Progress::Ready:
             break;
     }
+    // The game greys out maps this account does not own, but a room's map is
+    // the host's choice. The server cannot check Steam guests: unlike the Epic
+    // build, the Steam build never reports its DLC (SetClientEntitlements).
+    if (const SteamDlc dlc = SteamDlcForMap(fields); dlc.app != 0 && !shim::OwnsApp(dlc.app)) {
+        SetStatus("Join refused: this room's map needs " + std::string(dlc.name) +
+            ", which this Steam account does not own.");
+        ResetSession();
+        return;
+    }
     // The host's own address is not reachable; the game must use the tunnel.
     fields["HostAddress"] = g_tunnelEndpoint;
     if (!shim::Install() || !shim::OpenRelay(g_metadata.Endpoint())) {
-        SetStatus("Join setup failed: Steam identity/interfaces or relay socket unavailable");
+        SetStatus("Could not join. Restart the game and try again.");
         ResetSession();
         return;
     }
@@ -288,14 +293,13 @@ void TickJoin() {
         std::string code;
         { std::lock_guard lock(g_codeMutex); code = g_requestedCode; }
         if (!InviteHandlerReady()) {
-            SetStatus("Open the Ghost Mode menu before joining");
+            SetStatus("Open the Ghost Mode menu before joining.");
             ResetSession();
         } else if (!g_room.Start(false, code, kHostProxyPort, {}, "steam")) {
-            SetStatus("Previous room is closing; try again shortly");
+            SetStatus("Previous room is closing. Try again shortly.");
             ResetSession();
         } else {
             g_waitingForRoom = true;
-            SetStatus("Connecting by room code...");
         }
     }
     if (g_waitingForRoom) {
@@ -303,10 +307,8 @@ void TickJoin() {
         if (room.state == rooms::State::Ready) {
             g_waitingForRoom = false;
             g_tunnelEndpoint = room.localEndpoint;
-            SetStatus("Room connected; fetching host lobby");
             StartMetadataFetch();
         } else if (room.state == rooms::State::Failed || room.state == rooms::State::Idle) {
-            SetStatus(room.status);
             ResetSession();
         }
     }
@@ -328,8 +330,6 @@ void __fastcall LobbyIdleEnterDetour(void* self) {
     const bool hosted = g_hostActive.load();
     if (joined || hosted) ResetSession();
     g_hooks.lobbyIdleEnter.Original<VoidMethod>()(self);
-    if (joined) SetStatus("Native lobby returned to Idle; ready to join again");
-    if (hosted) SetStatus("Host lobby closed; ready again");
 }
 
 void* __fastcall LobbyIdleUpdateDetour(void* self, void* transition) {
@@ -356,10 +356,6 @@ void __fastcall LobbyConnectedEnterDetour(void* self) {
         TryPublishHostKey();
         SetHostLobbyTransportReady();
         g_hostLobbyReady.store(true, std::memory_order_release);
-        SetStatus(IsHostLobbyReady() ? "Host lobby ready; press Host to create the room"
-                                     : "Host lobby connected; waiting for map/public-key metadata");
-    } else if (shim::Active()) {
-        SetStatus("Native lobby connected; waiting for session/UI population");
     }
 }
 
@@ -387,14 +383,13 @@ bool InstallHooks() {
 
     if (!ok) for (PointerHook* hook : g_hooks.All()) hook->Restore();
     g_hooksInstalled.store(ok, std::memory_order_release);
-    SetStatus(ok ? "Native invite hooks installed; enter the Ghost Mode menu to join"
-                 : "Hook installation failed; executable signatures did not match");
     return ok;
 }
 
 class SteamPlugin final : public IPluginInterface {
 public:
     ~SteamPlugin() override {
+        StopMainMenuTracking(this);
         for (PointerHook* hook : g_hooks.All()) hook->Restore();
         shim::Uninstall();
         ResetSession();
@@ -403,6 +398,7 @@ public:
 
     void Init() override {
         m_backendReady = m_backend.Apply(Storefront::Steam);
+        StartMainMenuTracking(this);
         // Steam's local-host lobby uses RakNet on UDP 30000, which the room
         // client reaches through this loopback proxy when hosting.
         StartHostProxy(kHostProxyPort);
@@ -410,28 +406,33 @@ public:
 
     void OnEngineInitialized() override {
         m_backendReady = m_backend.Apply(Storefront::Steam);
+        SyncMainMenuState();
         if (!g_hooksInstalled.load()) InstallHooks();
     }
 
     void OnDrawMenu() override {
         const bool hooks = g_hooksInstalled.load();
-        ui::RoomPanelState panel{"Steam — host or join a cross-store lobby"};
-        panel.notice = GetStatus();
-        panel.backendStatus = m_backend.Status();
+        ui::RoomPanelState panel;
+        if (!m_backendReady) panel.backendError = m_backend.Status();
         panel.room = g_room.Get();
         const bool busy = g_joinBusy.load(std::memory_order_acquire) || rooms::IsBusy(panel.room.state);
-        panel.canHost = !busy && m_backendReady && hooks && g_hostLobbyReady.load() && IsHostLobbyReady();
-        panel.canJoin = !busy && m_backendReady && hooks;
+        const char* menuBlocker = MainMenuBlocker();
+        panel.canHost = !menuBlocker && !busy && m_backendReady && hooks && g_hostLobbyReady.load() && IsHostLobbyReady();
+        panel.canJoin = !menuBlocker && !busy && m_backendReady && hooks;
+        panel.notice = hooks ? GetStatus() : "Unsupported game version; crossplay is disabled.";
+        if (hooks && !busy && menuBlocker) panel.notice = menuBlocker;
+        else if (hooks && !busy && !panel.canHost && panel.notice.empty()) panel.notice = HostLobbyBlocker();
         panel.showClose = busy;
 
         std::string code;
         switch (ui::DrawRoomPanel(panel, code)) {
             case ui::RoomPanelAction::Host:
                 SetStatus(g_room.Start(true, {}, kHostProxyPort, {}, "steam")
-                    ? "Creating Steam host room..." : "Previous room is closing; try again shortly");
+                    ? "" : "Previous room is closing. Try again shortly.");
                 break;
             case ui::RoomPanelAction::Join:
                 { std::lock_guard lock(g_codeMutex); g_requestedCode = code; }
+                SetStatus("");
                 g_joinBusy.store(true, std::memory_order_release);
                 g_joinRequested.store(true, std::memory_order_release);
                 break;

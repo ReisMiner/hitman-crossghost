@@ -7,9 +7,8 @@
 namespace ghost::ui {
 
 struct RoomPanelState {
-    const char* title;            // e.g. "Epic — host or join a cross-store lobby"
-    std::string notice;           // optional line under the title (plugin status)
-    std::string backendStatus;
+    std::string notice;           // optional plugin status, shown under the room status
+    std::string backendError;     // shown only when the backend patch failed
     rooms::Snapshot room;
     bool canHost = false;
     bool canJoin = false;
