@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(GHOST_PUBLIC_ORIGIN "https://hitmanghost.ramon.cc" CACHE STRING
-    "CrossGhost server origin: game backend and room service")
+    "Default (EU) CrossGhost server origin: game backend and room service. Players can switch servers in Settings (src/backend/servers.h)")
 option(GHOST_DEVELOPMENT_SERVICE_OVERRIDE
     "Allow the GHOST_SERVICE_URL environment variable to override the room service (testing only)" OFF)
 set(GHOST_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party" CACHE PATH
@@ -25,8 +25,8 @@ set(ZHMMODSDK_INCLUDE_DIR "${GHOST_DEPS_DIR}/ZHMModSDK-4.2.1/include" CACHE PATH
 add_subdirectory("${GHOST_DEPS_DIR}/ZHMModSDK-4.2.1" "${CMAKE_BINARY_DIR}/zhmdevpkg")
 
 # Networking code shared by the plugin and the tests. No game or SDK dependency.
-# GhostNet embeds the public origin; GhostNetTesting leaves it empty so tests
-# can point the room client at a local service.
+# The plugin passes the chosen server origin at startup (rooms::SetServerOrigin);
+# tests point the room client at a local service.
 set(GHOST_NET_SOURCES
     src/net/host_proxy.cpp
     src/net/metadata_fetcher.cpp
@@ -42,14 +42,13 @@ endfunction()
 
 ghost_add_net_library(GhostNet)
 target_compile_definitions(GhostNet PRIVATE
-    GHOST_SERVICE_URL="${GHOST_PUBLIC_ORIGIN}"
-    GHOST_BACKEND_URL="${GHOST_PUBLIC_ORIGIN}"
     $<$<BOOL:${GHOST_DEVELOPMENT_SERVICE_OVERRIDE}>:GHOST_DEVELOPMENT_SERVICE_OVERRIDE>)
 
 add_library(CrossGhost SHARED
     src/plugin_entry.cpp
     src/game_build.cpp
     src/main_menu.cpp
+    src/backend/backend_controller.cpp
     src/backend/backend_patch.cpp
     src/common/memory.cpp
     src/common/sha256.cpp
@@ -61,7 +60,7 @@ add_library(CrossGhost SHARED
 target_include_directories(CrossGhost PRIVATE src "${GHOST_DEPS_DIR}/DirectX-Headers/include")
 target_compile_definitions(CrossGhost PRIVATE
     SPDLOG_FMT_EXTERNAL
-    GHOST_BACKEND_URL="${GHOST_PUBLIC_ORIGIN}")
+    GHOST_DEFAULT_ORIGIN="${GHOST_PUBLIC_ORIGIN}")
 target_compile_options(CrossGhost PRIVATE /utf-8)
 target_link_libraries(CrossGhost PRIVATE
     GhostNet

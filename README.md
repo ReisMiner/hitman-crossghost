@@ -78,8 +78,9 @@ PowerShell 7, and Node.js 20+ for the room tunnel test.
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-`-PublicOrigin` selects the CrossGhost server compiled into the DLL (default
-`https://hitmanghost.ramon.cc`). Close HITMAN before running the tests; they
+`-PublicOrigin` sets the default (EU) CrossGhost server compiled into the DLL
+(default `https://hitmanghost.ramon.cc`). The servers offered in Settings are
+listed in `src/backend/servers.h`. Close HITMAN before running the tests; they
 bind UDP 30000. The `room-tunnel` test needs a [crossghost-server](https://git.ramon.cc/ramon/crossghost-server)
 checkout next to this folder (`../localghost`, or set `GHOST_LOCALGHOST_DIR`).
 
@@ -131,6 +132,10 @@ plugin DLLs (including the pre-rename `GhostCrossplay.dll`) and enables
   window press **Host** and share the room code.
 - **Join:** open Ghost Mode, enter the code in the **CrossGhost** window
   and press **Join**.
+- **Server:** open **Settings** at the bottom of the window, choose
+  EU (`hitmanghost.ramon.cc`, the default) or US (`gm.hitmaps.com`), press
+  **Apply** and restart the game. Both players must use the same server. The
+  choice is saved in `Retail/mods/crossghost.ini`.
 
 Do not run the Epic and Steam games on the same PC at the same time; both use
 UDP 30000 and 30001.

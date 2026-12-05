@@ -8,10 +8,6 @@
 #include <cstring>
 #include <stdexcept>
 
-#ifndef GHOST_BACKEND_URL
-#define GHOST_BACKEND_URL ""
-#endif
-
 namespace ghost {
 namespace {
 
@@ -54,9 +50,10 @@ ParsedOrigin ParseOrigin(const std::string& url) {
     const std::wstring hostname(parts.lpszHostName, parts.dwHostNameLength);
     ParsedOrigin origin;
     origin.https = parts.nScheme == INTERNET_SCHEME_HTTPS;
-    const bool loopback = hostname == L"localhost" || hostname == L"127.0.0.1";
-    if (!origin.https && !(parts.nScheme == INTERNET_SCHEME_HTTP && loopback))
-        throw std::runtime_error("Public backend requires HTTPS");
+    // Plain HTTP is allowed: the origins come from the built-in server list
+    // (servers.h), and the US server has no HTTPS.
+    if (!origin.https && parts.nScheme != INTERNET_SCHEME_HTTP)
+        throw std::runtime_error("Backend origin must be HTTP(S)");
     for (wchar_t c : hostname) origin.authority.push_back(static_cast<char>(c));
     if (parts.nPort != (origin.https ? 443 : 80)) origin.authority += ":" + std::to_string(parts.nPort);
     if (origin.authority.size() >= 256) throw std::runtime_error("Backend domain exceeds native buffer");
@@ -81,14 +78,9 @@ void BackendPatch::Restore() {
     m_patches.clear();
 }
 
-bool BackendPatch::Apply(Storefront store) {
+bool BackendPatch::Apply(Storefront store, const std::string& url) {
     std::lock_guard lock(m_mutex);
     if (!m_patches.empty()) return true;
-    const std::string url = GHOST_BACKEND_URL;
-    if (url.empty()) {
-        m_status = "Backend origin is not provisioned in this development build";
-        return false;
-    }
     try {
         if (store == Storefront::Unsupported) throw std::runtime_error("Unsupported backend executable");
         const ParsedOrigin origin = ParseOrigin(url);

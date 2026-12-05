@@ -14,13 +14,6 @@
 #include <thread>
 #include <utility>
 
-#ifndef GHOST_SERVICE_URL
-#define GHOST_SERVICE_URL ""
-#endif
-#ifndef GHOST_BACKEND_URL
-#define GHOST_BACKEND_URL ""
-#endif
-
 namespace ghost::rooms {
 namespace {
 
@@ -103,9 +96,10 @@ public:
         m_host.assign(parts.lpszHostName, parts.dwHostNameLength);
         m_port = parts.nPort;
         m_secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
-        const bool loopback = m_host == L"127.0.0.1" || m_host == L"localhost";
-        if (!m_secure && !(parts.nScheme == INTERNET_SCHEME_HTTP && loopback))
-            throw std::runtime_error("Room service requires HTTPS (HTTP is allowed only on loopback for development)");
+        // Plain HTTP is allowed: production origins come from the built-in
+        // server list, and the US server has no HTTPS.
+        if (!m_secure && parts.nScheme != INTERNET_SCHEME_HTTP)
+            throw std::runtime_error("Room service origin must be HTTP(S)");
     }
 
     metadata::Fields Post(const wchar_t* path, const metadata::Fields& fields) const {
@@ -185,7 +179,20 @@ bool IsRakNetConnectionRequest(std::span<const uint8_t> data) {
     return data.size() >= 18 && data[0] == 5 && !std::memcmp(data.data() + 1, kRakNetOfflineMagic, 16);
 }
 
+std::mutex g_originMutex;
+std::string g_serverOrigin;
+
+std::string ServerOrigin() {
+    std::lock_guard lock(g_originMutex);
+    return g_serverOrigin;
+}
+
 } // namespace
+
+void SetServerOrigin(std::string origin) {
+    std::lock_guard lock(g_originMutex);
+    g_serverOrigin = std::move(origin);
+}
 
 std::string ServiceUrl() {
 #ifdef GHOST_DEVELOPMENT_SERVICE_OVERRIDE
@@ -193,7 +200,7 @@ std::string ServiceUrl() {
     const auto count = GetEnvironmentVariableA("GHOST_SERVICE_URL", url, sizeof(url));
     if (count && count < sizeof(url)) return std::string(url, count);
 #endif
-    return GHOST_SERVICE_URL;
+    return ServerOrigin();
 }
 
 struct Client::Impl {
@@ -239,8 +246,8 @@ struct Client::Impl {
     // Forwards datagrams between the relay and local sockets until cancelled,
     // the room closes, or the relay goes silent.
     void Relay(bool host, uint16_t hostProxyPort, const RoomService& service, const metadata::Fields& credentials) {
-        if (std::string_view(GHOST_BACKEND_URL).size() &&
-            CanonicalOrigin(credentials.at("BackendUrl")) != CanonicalOrigin(GHOST_BACKEND_URL))
+        const std::string backend = ServerOrigin();
+        if (!backend.empty() && CanonicalOrigin(credentials.at("BackendUrl")) != CanonicalOrigin(backend))
             throw std::runtime_error("Room service/backend configuration mismatch; update CrossGhost");
         RoomId room;
         Token token;

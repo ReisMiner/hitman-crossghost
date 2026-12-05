@@ -9,9 +9,8 @@
 
 namespace ghost {
 
-// Points HITMAN's online backend at the CrossGhost server compiled into this
-// DLL (GHOST_BACKEND_URL) by patching the game's backend configuration in
-// memory. Replaces the external LocalGhost patcher.
+// Points HITMAN's online backend at a CrossGhost server by patching the game's
+// backend configuration in memory. Replaces the external LocalGhost patcher.
 //
 // Every patch site is signature-checked before anything is written, and all
 // patches are reverted when this object is destroyed (SDK unload).
@@ -22,8 +21,9 @@ public:
     BackendPatch(const BackendPatch&) = delete;
     BackendPatch& operator=(const BackendPatch&) = delete;
 
-    // Idempotent. Call on the game thread before online services start.
-    bool Apply(Storefront store);
+    // Idempotent: the first successful origin stays until the game restarts.
+    // Call on the game thread before online services start.
+    bool Apply(Storefront store, const std::string& origin);
     std::string Status() const;
 
 private:

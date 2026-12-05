@@ -2,6 +2,7 @@
 
 #include "net/room_client.h"
 
+#include <cstddef>
 #include <string>
 
 namespace ghost::ui {
@@ -13,12 +14,14 @@ struct RoomPanelState {
     bool canHost = false;
     bool canJoin = false;
     bool showClose = false;
+    size_t savedServer = 0;       // Settings: index into kServers saved in the ini
 };
 
-enum class RoomPanelAction { None, Host, Join, Close };
+enum class RoomPanelAction { None, Host, Join, Close, SaveServer };
 
 // Draws the "CrossGhost" SDK window. For Join, `joinCode` holds the
-// entered five-digit code.
-RoomPanelAction DrawRoomPanel(const RoomPanelState& state, std::string& joinCode);
+// entered five-digit code; for SaveServer, `server` holds the chosen index
+// into kServers.
+RoomPanelAction DrawRoomPanel(const RoomPanelState& state, std::string& joinCode, size_t& server);
 
 } // namespace ghost::ui
