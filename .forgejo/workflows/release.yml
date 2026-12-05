@@ -1,7 +1,9 @@
 name: Release
 
 # Cross-compiles the Windows DLL on a Linux runner (MSVC ABI via clang-cl and
-# xwin) and publishes it as a Forgejo release on every merge to main.
+# xwin) and publishes it as a Forgejo release on every merge to main. Each
+# release bumps the minor number of the highest vX.Y tag (v1.0 -> v1.1), so a
+# release made by hand (v2.0) starts the series the next merge continues.
 on:
   push:
     branches: [ main ]
@@ -66,21 +68,42 @@ jobs:
         run: |
           set -euo pipefail
           
-          # A monotonic counter keeps every merge to main publishable without
-          # having to bump a file. The tag is created by the release below.
-          version="v0.${{ github.run_number }}"
+          # A commit that already has a release (a re-run, or a release made
+          # by hand) is built and tested but not published again.
+          released="$(git tag --points-at HEAD --list 'v*' | head -n1)"
+          if [[ -n "$released" ]]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "$(git rev-parse --short HEAD) is already released as $released; not publishing."
+              exit 0
+          fi
+          
+          # Next minor of the highest vX.Y[.Z] tag, by version order (v0.10 >
+          # v0.9). The tag is created by the release below.
+          latest="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+(\.[0-9]+)?$' | head -n1 || true)"
+          if [[ "$latest" =~ ^v([0-9]+)\.([0-9]+) ]]; then
+              version="v${BASH_REMATCH[1]}.$(( BASH_REMATCH[2] + 1 ))"
+          else
+              version="v0.1"
+          fi
           if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
               echo "Tag $version already exists. Delete that release/tag before re-running this workflow." >&2
               exit 1
           fi
           
-          previous="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+          # The changelog starts at the highest tag if this commit contains it,
+          # otherwise at the nearest earlier release.
+          if [[ -n "$latest" ]] && git merge-base --is-ancestor "$latest" HEAD; then
+              previous="$latest"
+          else
+              previous="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+          fi
           
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "Publishing $version (previous tag: ${previous:-none})"
 
       - name: Generate changelog
+        if: steps.version.outputs.skip != 'true'
         run: |
           set -euo pipefail
           bash scripts/release-notes.sh \
@@ -100,6 +123,7 @@ jobs:
         run: ctest --test-dir build-linux --output-on-failure
 
       - name: Publish release
+        if: steps.version.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
