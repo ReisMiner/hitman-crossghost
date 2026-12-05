@@ -3,7 +3,8 @@
 param(
     [ValidateSet('Release', 'Debug')]
     [string]$Config = 'Release',
-    # CrossGhost server origin compiled into the DLL (game backend and room service).
+    # Default (EU) CrossGhost server compiled into the DLL (game backend and room
+    # service). Players can switch servers in the panel's Settings.
     [string]$PublicOrigin = 'https://hitmanghost.ramon.cc',
     [switch]$NoPublish,
     # Lets GHOST_SERVICE_URL override the room service at runtime (testing only).

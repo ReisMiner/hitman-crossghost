@@ -19,7 +19,7 @@ struct Snapshot {
 
 inline bool IsBusy(State state) { return state == State::Connecting || state == State::Ready; }
 
-// A room on the CrossGhost server relay. The worker thread does HTTPS, DNS, keepalives
+// A room on the CrossGhost server relay. The worker thread does HTTP(S), DNS, keepalives
 // and UDP forwarding; the game and UI threads only call Start/Cancel/Get.
 //
 // Host: datagrams from the guest are delivered to the loopback host proxy on
@@ -46,6 +46,9 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
+// The CrossGhost server chosen at startup. Rooms use it when Start gets no URL,
+// and the backend a room advertises must match it. Empty (tests): no check.
+void SetServerOrigin(std::string origin);
 std::string ServiceUrl();
 
 } // namespace ghost::rooms

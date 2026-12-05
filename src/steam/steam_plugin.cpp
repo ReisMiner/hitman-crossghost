@@ -13,7 +13,7 @@
 #include "IPluginInterface.h"
 #include "Glacier/ZString.h"
 
-#include "backend/backend_patch.h"
+#include "backend/backend_controller.h"
 #include "common/memory.h"
 #include "common/native_lobby.h"
 #include "game_maps.h"
@@ -397,7 +397,7 @@ public:
     }
 
     void Init() override {
-        m_backendReady = m_backend.Apply(Storefront::Steam);
+        m_backendReady = m_backend.Apply();
         StartMainMenuTracking(this);
         // Steam's local-host lobby uses RakNet on UDP 30000, which the room
         // client reaches through this loopback proxy when hosting.
@@ -405,7 +405,7 @@ public:
     }
 
     void OnEngineInitialized() override {
-        m_backendReady = m_backend.Apply(Storefront::Steam);
+        m_backendReady = m_backend.Apply();
         SyncMainMenuState();
         if (!g_hooksInstalled.load()) InstallHooks();
     }
@@ -424,8 +424,11 @@ public:
         else if (hooks && !busy && !panel.canHost && panel.notice.empty()) panel.notice = HostLobbyBlocker();
         panel.showClose = busy;
 
+        panel.savedServer = m_backend.Selected();
+
         std::string code;
-        switch (ui::DrawRoomPanel(panel, code)) {
+        size_t server = 0;
+        switch (ui::DrawRoomPanel(panel, code, server)) {
             case ui::RoomPanelAction::Host:
                 SetStatus(g_room.Start(true, {}, kHostProxyPort, {}, "steam")
                     ? "" : "Previous room is closing. Try again shortly.");
@@ -440,13 +443,16 @@ public:
                 g_room.Cancel();
                 g_joinBusy.store(false);
                 break;
+            case ui::RoomPanelAction::SaveServer:
+                m_backend.Select(server);
+                break;
             case ui::RoomPanelAction::None:
                 break;
         }
     }
 
 private:
-    BackendPatch m_backend;
+    BackendController m_backend{*this, Storefront::Steam};
     std::atomic<bool> m_backendReady{false};
 };
 

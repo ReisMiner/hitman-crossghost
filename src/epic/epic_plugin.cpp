@@ -12,7 +12,7 @@
 #include "IModSDK.h"
 #include "IPluginInterface.h"
 
-#include "backend/backend_patch.h"
+#include "backend/backend_controller.h"
 #include "common/memory.h"
 #include "common/native_lobby.h"
 #include "epic/epic_guest.h"
@@ -397,7 +397,7 @@ public:
     }
 
     void Init() override {
-        m_backendReady = m_backend.Apply(Storefront::Epic);
+        m_backendReady = m_backend.Apply();
         StartMainMenuTracking(this);
         g_gameVersion = ReadGameVersion();
         // The room client delivers guest traffic here; native RakNet keeps UDP 30000.
@@ -406,7 +406,7 @@ public:
     }
 
     void OnEngineInitialized() override {
-        m_backendReady = m_backend.Apply(Storefront::Epic);
+        m_backendReady = m_backend.Apply();
         SyncMainMenuState();
         if (!g_hooksInstalled.load(std::memory_order_acquire)) InstallHooks();
     }
@@ -432,8 +432,11 @@ public:
         panel.canJoin = !menuBlocker && m_backendReady && hooks && !busy;
         panel.showClose = busy;
 
+        panel.savedServer = m_backend.Selected();
+
         std::string code;
-        switch (ui::DrawRoomPanel(panel, code)) {
+        size_t server = 0;
+        switch (ui::DrawRoomPanel(panel, code, server)) {
             case ui::RoomPanelAction::Host:
                 g_guest.CancelForHosting();
                 g_room.Start(true, {}, kHostProxyPort, {}, "epic");
@@ -445,13 +448,16 @@ public:
                 g_room.Cancel();
                 g_guest.Abandon();
                 break;
+            case ui::RoomPanelAction::SaveServer:
+                m_backend.Select(server);
+                break;
             case ui::RoomPanelAction::None:
                 break;
         }
     }
 
 private:
-    BackendPatch m_backend;
+    BackendController m_backend{*this, Storefront::Epic};
     std::atomic<bool> m_backendReady{false};
 };
 
