@@ -50,6 +50,9 @@ add_library(CrossGhost SHARED
     src/main_menu.cpp
     src/backend/backend_controller.cpp
     src/backend/backend_patch.cpp
+    src/backend/departure.cpp
+    src/backend/menu_cache.cpp
+    src/backend/online_session.cpp
     src/common/memory.cpp
     src/common/sha256.cpp
     src/epic/epic_guest.cpp
@@ -77,6 +80,14 @@ if(BUILD_TESTING)
     target_include_directories(GhostMapTests PRIVATE src)
     add_test(NAME game-maps COMMAND GhostMapTests)
 
+    add_executable(GhostServerSwitchTests tests/server_switch_test.cpp)
+    target_include_directories(GhostServerSwitchTests PRIVATE src)
+    add_test(NAME server-switch COMMAND GhostServerSwitchTests)
+
+    add_executable(GhostMemoryTests tests/memory_test.cpp src/common/memory.cpp)
+    target_include_directories(GhostMemoryTests PRIVATE src)
+    add_test(NAME memory COMMAND GhostMemoryTests)
+
     add_executable(GhostRelayTests tests/relay_metadata_test.cpp)
     target_link_libraries(GhostRelayTests PRIVATE GhostNetTesting)
     add_test(NAME relay-metadata COMMAND GhostRelayTests)
@@ -103,5 +114,15 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/room_tunnel_test.mjs" "${ROOM_SERVICE}" "$<TARGET_FILE:GhostRoomTests>")
     else()
         message(STATUS "Skipping the room-tunnel test (requires a Windows host and the CrossGhost server checkout)")
+    endif()
+
+    # Offline checks of scripts/verify-game-build.py, and that every game
+    # address lives in the storefront offset headers.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME verify-game-build COMMAND "${Python3_EXECUTABLE}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_game_build_test.py")
+    else()
+        message(STATUS "Skipping the verify-game-build test (requires Python 3)")
     endif()
 endif()

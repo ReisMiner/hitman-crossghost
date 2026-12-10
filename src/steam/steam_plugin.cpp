@@ -35,6 +35,9 @@
 namespace ghost::steam {
 namespace {
 
+// Lobby state fields of this build (common/native_lobby.h).
+constexpr lobby::Fields kLobby{rva::kLobbyContext, rva::kLobbyRequest, rva::kLobbyDataDelegates};
+
 using VoidMethod = void(__fastcall*)(void*);
 using UpdateMethod = void*(__fastcall*)(void*, void*);
 using RunCallbacks = void(__cdecl*)();
@@ -119,7 +122,7 @@ bool IsGameCode(const void* pointer) {
 // Reads the host's RakNet public key from the network context's key provider
 // (+0xb0) and publishes it as HostPublicKey.
 bool PublishKeyFromProvider(void* networkContext) {
-    void* provider = networkContext != nullptr ? ReadPointer(FieldPointer<void>(networkContext, 0xb0)) : nullptr;
+    void* provider = networkContext != nullptr ? ReadPointer(FieldPointer<void>(networkContext, rva::kNetworkKeyProvider)) : nullptr;
     void** vtable = provider != nullptr ? static_cast<void**>(ReadPointer(provider)) : nullptr;
     if (vtable == nullptr || !IsReadable(vtable + 2, 2 * sizeof(void*))) return false;
     if (!IsGameCode(vtable[2]) || !IsGameCode(vtable[3])) return false;
@@ -163,8 +166,8 @@ void __fastcall ObserveHostLobbyWrite(void*, void* key, void* value) {
 }
 
 void ObserveHostLobby(void* state) {
-    void* context = lobby::Context(state);
-    void* delegates = context != nullptr ? FieldPointer<void>(context, lobby::kLobbyDataDelegatesOffset) : nullptr;
+    void* context = lobby::Context(kLobby, state);
+    void* delegates = context != nullptr ? FieldPointer<void>(context, kLobby.dataDelegates) : nullptr;
     if (delegates == nullptr || !IsReadable(delegates, 24)) return;
     lobby::Delegate observer{reinterpret_cast<uintptr_t>(&ObserveHostLobbyWrite), 0, 0, reinterpret_cast<uintptr_t>(state)};
     GameFunction<lobby::DelegateListFn>(rva::kDelegateAdd)(delegates, &observer);
@@ -334,7 +337,7 @@ void __fastcall LobbyIdleEnterDetour(void* self) {
 
 void* __fastcall LobbyIdleUpdateDetour(void* self, void* transition) {
     if (!g_hostActive.load() && !shim::Active()) {
-        if (int* request = lobby::RequestField(self); request != nullptr && *request == lobby::kCreate)
+        if (int* request = lobby::RequestField(kLobby, self); request != nullptr && *request == lobby::kCreate)
             *request = lobby::kLocalHost;
     }
     return g_hooks.lobbyIdleUpdate.Original<UpdateMethod>()(self, transition);
@@ -389,15 +392,21 @@ bool InstallHooks() {
 class SteamPlugin final : public IPluginInterface {
 public:
     ~SteamPlugin() override {
+        m_backend.Stop();
         StopMainMenuTracking(this);
         for (PointerHook* hook : g_hooks.All()) hook->Restore();
+        g_hooksInstalled.store(false);   // enabling CrossGhost again installs them again
         shim::Uninstall();
         ResetSession();
         g_room.Stop();
+        // Its thread runs this DLL's code, and a running std::thread destroyed at
+        // unload ends the process.
+        StopHostProxy();
+        PluginDeleted(this);
     }
 
     void Init() override {
-        m_backendReady = m_backend.Apply();
+        m_backend.Init();
         StartMainMenuTracking(this);
         // Steam's local-host lobby uses RakNet on UDP 30000, which the room
         // client reaches through this loopback proxy when hosting.
@@ -405,26 +414,32 @@ public:
     }
 
     void OnEngineInitialized() override {
-        m_backendReady = m_backend.Apply();
         SyncMainMenuState();
+        m_backend.Start([] {
+            return g_joinBusy.load(std::memory_order_acquire) || rooms::IsBusy(g_room.Get().state);
+        });
         if (!g_hooksInstalled.load()) InstallHooks();
     }
 
     void OnDrawMenu() override {
         const bool hooks = g_hooksInstalled.load();
         ui::RoomPanelState panel;
-        if (!m_backendReady) panel.backendError = m_backend.Status();
+        panel.backendError = m_backend.Blocker();
+        const bool backendReady = panel.backendError.empty();
         panel.room = g_room.Get();
         const bool busy = g_joinBusy.load(std::memory_order_acquire) || rooms::IsBusy(panel.room.state);
         const char* menuBlocker = MainMenuBlocker();
-        panel.canHost = !menuBlocker && !busy && m_backendReady && hooks && g_hostLobbyReady.load() && IsHostLobbyReady();
-        panel.canJoin = !menuBlocker && !busy && m_backendReady && hooks;
+        panel.canHost = !menuBlocker && !busy && backendReady && hooks && g_hostLobbyReady.load() && IsHostLobbyReady();
+        panel.canJoin = !menuBlocker && !busy && backendReady && hooks;
         panel.notice = hooks ? GetStatus() : "Unsupported game version; crossplay is disabled.";
         if (hooks && !busy && menuBlocker) panel.notice = menuBlocker;
         else if (hooks && !busy && !panel.canHost && panel.notice.empty()) panel.notice = HostLobbyBlocker();
         panel.showClose = busy;
 
         panel.savedServer = m_backend.Selected();
+        panel.liveServerSwitch = m_backend.LiveSwitch();
+        panel.canChangeServer = !busy && !m_backend.Switching();
+        panel.serverStatus = m_backend.SwitchStatus();
 
         std::string code;
         size_t server = 0;
@@ -453,7 +468,6 @@ public:
 
 private:
     BackendController m_backend{*this, Storefront::Steam};
-    std::atomic<bool> m_backendReady{false};
 };
 
 } // namespace

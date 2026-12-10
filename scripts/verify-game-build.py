@@ -243,6 +243,8 @@ TABLES = {
 }
 DATA = {"kNetworkStatePointer", "kUIStateMachineRoot", "kInviteDelegates", "kNetworkManager",
         "kNetworkContextPointer", "kNetworkObject"}
+# ZConfigInt values patched as data (loader-initial contents may be zero-fill).
+CONFIG_INT_FIELDS = {"repositoryCheck", "skipDynamicResources"}
 FIELDS = {"kUIStateMachineOffset", "kUIContextOffset"}
 SPECIAL = {"kCodeStart", "kCodeEnd", "kSteamApiRunCallbacksImport"}
 
@@ -340,12 +342,14 @@ def check_code(pe, store, name, addresses, digest):
 
 
 def check_backend_site(pe, field, rva, expected):
+    if expected == "config-int-initializer":
+        return expected  # checked by check_config_int_initializer
     if expected is None:
         section = pe.section(rva, 256)
         require(not pe.executable(rva), "backend domain lies in code")
         return f"256-byte buffer in {section[0]}; initialization is runtime-only"
     for alternative in expected:
-        if field == "dynamic":
+        if field in CONFIG_INT_FIELDS:
             actual, zero_fill = pe.initial_data(rva, len(alternative))
         else:
             actual, zero_fill = pe.bytes(rva, len(alternative)), False
@@ -382,15 +386,35 @@ def split_arguments(text):
     return result
 
 
-def backend_plan(text, store):
-    fields_match = re.search(r"struct\s+BackendLayout\s*\{(.*?)\};", text, re.S)
-    require(fields_match, "missing BackendLayout")
+def layout(text, struct_name, variable, store, addresses):
+    """Field -> (header offset name, RVA) for `constexpr struct_name variable{...}`.
+
+    Every value must name an offset of the storefront's own header
+    (`store::rva::kName`), so all addresses stay in one file per storefront.
+    """
+    fields_match = re.search(r"struct\s+" + struct_name + r"\s*\{(.*?)\};", text, re.S)
+    require(fields_match, f"missing {struct_name}")
     fields = re.findall(r"uintptr_t\s+(\w+)\s*;", fields_match[1])
-    layout = re.search(r"constexpr\s+BackendLayout\s+k" + store.title() + r"Layout\s*\{([^}]+)\};", text)
-    require(layout, f"missing {store} backend layout")
-    values = [number(value) for value in layout[1].split(",")]
-    require(len(fields) == len(values), "backend layout field/value count mismatch")
-    layout = dict(zip(fields, values))
+    values = re.search(r"constexpr\s+" + struct_name + r"\s+" + variable + r"\s*\{([^}]+)\};", text)
+    require(values, f"missing {variable}")
+    names = []
+    for value in values[1].split(","):
+        named = re.fullmatch(r"\s*" + store + r"::rva::(\w+)\s*", value)
+        require(named, f"{variable}: {value.strip()!r} is not a {store}::rva offset")
+        require(named[1] in addresses, f"{variable}: {named[1]} is not in src/{store}/{store}_offsets.h")
+        names.append(named[1])
+    require(len(fields) == len(names), f"{struct_name} field/value count mismatch")
+    return {field: (name, addresses[name]) for field, name in zip(fields, names)}
+
+
+# Backend fields verified without a byte signature of their own.
+BACKEND_UNSIGNED = {"skipDynamicResourcesInit": "config-int-initializer"}
+
+
+def backend_plan(text, store, addresses):
+    layout_fields = layout(text, "BackendLayout", f"k{store.title()}Layout", store, addresses)
+    fields = list(layout_fields)
+    layout_rvas = {field: rva for field, (_, rva) in layout_fields.items()}
     # Mirror the accepted byte alternatives from the patcher. SHA256 separately
     # enforces exact installed-image identity (including absence of disk patches).
     variables = {}
@@ -402,8 +426,8 @@ def backend_plan(text, store):
             value = value[:size].ljust(size, b"\0")
         variables[name] = value
     calls = re.findall(r"\badd\(layout\.(\w+)\s*,(.*?)\);", text, re.S)
-    require(len(calls) == len(fields), "backend patch calls do not cover layout exactly")
-    result = {}
+    require(len(calls) + len(BACKEND_UNSIGNED) == len(fields), "backend patch calls do not cover layout exactly")
+    result = {field: (layout_rvas[field], kind) for field, kind in BACKEND_UNSIGNED.items()}
     for field, arguments in calls:
         args = split_arguments(arguments)
         require(len(args) == 2 and args[1].startswith("{") and args[1].endswith("}"),
@@ -411,7 +435,7 @@ def backend_plan(text, store):
         accepted = args[1][1:-1].strip()
         if not accepted:
             require(field == "domain", f"backend {field} has no signature")
-            result[field] = (layout[field], None)
+            result[field] = (layout_rvas[field], None)
             continue
         expected = []
         for expression in split_arguments(accepted):
@@ -425,9 +449,71 @@ def backend_plan(text, store):
                 value = ast.literal_eval(string[1]).encode("ascii") + b"\0"
             expected.append(value)
         require(field not in result, f"duplicate backend patch {field}")
-        result[field] = (layout[field], expected)
+        result[field] = (layout_rvas[field], expected)
     require(set(result) == set(fields), "backend layout/signature mismatch")
     return result
+
+
+def rel32_target(pe, rva, rel_offset, end):
+    return rva + end + struct.unpack("<i", pe.bytes(rva + rel_offset, 4))[0]
+
+
+# The ZConfigInt static initializer registers name hash `hash` and stores its
+# default into the value: sub rsp, 0x28; mov edx, hash; ... mov dword [rip+rel32], imm32
+# (the same shape backend_patch.cpp's IsConfigInt accepts at runtime).
+SKIP_DYNAMIC_RESOURCES_HASH = 0xf1232e50
+
+
+def check_config_int_initializer(pe, init, value):
+    boundary = pe.code_start(init)
+    code = pe.bytes(init, 0x26)
+    require(code[4] == 0xba and struct.unpack_from("<I", code, 5)[0] == SKIP_DYNAMIC_RESOURCES_HASH,
+            "initializer does not register the skip-dynamic-resources name hash")
+    require(code[0x1c:0x1e] == b"\xc7\x05", "initializer does not store a default with mov dword [rip+rel32]")
+    target = rel32_target(pe, init, 0x1e, 0x26)
+    require(target == value, f"initializer stores to 0x{target:x}, not kSkipDynamicResources 0x{value:x}")
+    return f"{boundary}; registers 0x{SKIP_DYNAMIC_RESOURCES_HASH:x} and initializes 0x{value:x}"
+
+
+def online_checks(text, store, addresses):
+    """Instruction checks of online_session.cpp's Verify, read from the C++."""
+    fields = layout(text, "OnlineLayout", f"k{store.title()}Online", store, addresses)
+    calls = re.findall(r"EncodesTarget\(l\.(\w+),\s*(\d+),\s*\{([^}]*)\},\s*(\d+),\s*(\d+),\s*l\.(\w+)\)", text)
+    require(calls, "no EncodesTarget checks in online_session.cpp")
+    checks = []
+    for site, start, opcode, rel_offset, end, target in calls:
+        require(site in fields and target in fields, f"unknown OnlineLayout field in check {site}/{target}")
+        checks.append((fields[site][0], fields[site][1], int(start), bytes(number(v) for v in opcode.split(",")),
+                       int(rel_offset), int(end), fields[target][0], fields[target][1]))
+    return fields, checks
+
+
+def check_encodes(pe, rva, start, opcode, rel_offset, end, target):
+    require(pe.executable(rva), f"site 0x{rva:x} is not executable")
+    actual = pe.bytes(rva + start, len(opcode))
+    require(actual == opcode, f"expected {opcode.hex(' ')} at +{start}, got {actual.hex(' ')}")
+    pointed = rel32_target(pe, rva, rel_offset, end)
+    require(pointed == target, f"instruction at +{start} points at 0x{pointed:x}, not 0x{target:x}")
+    return f"+{start} {opcode.hex(' ')} -> 0x{target:x}"
+
+
+def byte_array(text, name):
+    match = re.search(r"constexpr\s+uint8_t\s+" + name + r"\[\]\s*=\s*\{([^}]*)\};", text)
+    require(match, f"missing {name}")
+    return bytes(number(value) for value in match[1].split(","))
+
+
+def check_menu_cache(pe, text, fields):
+    """menu_cache.cpp's Verify: ClearScene's `lea rcx, cache; call clear` site."""
+    site, cache, clear = (fields[name][1] for name in ("clearSceneSite", "cache", "clear"))
+    opcodes, prologue = byte_array(text, "kSiteOpcodes"), byte_array(text, "kClearPrologue")
+    require(pe.bytes(site, len(opcodes)) == opcodes, "ClearScene site opcodes differ")
+    require(pe.bytes(site + 14, 1) == b"\xe8", "ClearScene site has no call at +14")
+    require(rel32_target(pe, site, 10, 14) == cache, "ClearScene site does not load kPageTemplateCache")
+    require(rel32_target(pe, site, 15, 19) == clear, "ClearScene site does not call kPageTemplateCacheClear")
+    require(pe.bytes(clear, len(prologue)) == prologue, "ZPageTemplateCache::Clear prologue differs")
+    require(not pe.executable(cache), "kPageTemplateCache lies in code")
+    return f"lea rcx, 0x{cache:x}; call 0x{clear:x}"
 
 
 class Report:
@@ -452,17 +538,27 @@ def verify(store, path):
     print(f"\n[{store}] {path}")
     try:
         pe = Image(path)
-        build = source(ROOT / "src/game_build.h")
-        digest_match = re.search(r"\bk" + store.title() + r'Sha256\s*=\s*"([0-9a-f]{64})"\s*;', build)
-        require(digest_match, f"missing/invalid k{store.title()}Sha256 in src/game_build.h")
+        header = source(ROOT / f"src/{store}/{store}_offsets.h")
+        digest_match = re.search(r'\bkExecutableSha256\s*=\s*"([0-9a-f]{64})"\s*;', header)
+        require(digest_match, f"missing/invalid kExecutableSha256 in src/{store}/{store}_offsets.h")
         digest = hashlib.sha256(pe.data).hexdigest()
         def identity():
             require(digest == digest_match[1], f"expected {digest_match[1]}, got {digest}")
             return digest
         report.check("SHA256", identity)
-        addresses = offsets(source(ROOT / f"src/{store}/{store}_offsets.h"))
+        addresses = offsets(header)
         specs = hooks(source(ROOT / f"src/{store}/{store}_plugin.cpp"))
-        plan = backend_plan(source(ROOT / "src/backend/backend_patch.cpp"), store)
+        backend_text = source(ROOT / "src/backend/backend_patch.cpp")
+        plan = backend_plan(backend_text, store, addresses)
+        backend_names = {name for name, _ in layout(backend_text, "BackendLayout", f"k{store.title()}Layout",
+                                                    store, addresses).values()}
+        online_text = source(ROOT / "src/backend/online_session.cpp")
+        online_fields, online = online_checks(online_text, store, addresses)
+        menu_text = source(ROOT / "src/backend/menu_cache.cpp")
+        menu_fields = layout(menu_text, "CacheLayout", f"k{store.title()}Cache", store, addresses)
+        # Checked below as layout members, not as function starts.
+        layout_names = backend_names | {name for name, _ in online_fields.values()} | {
+            name for name, _ in menu_fields.values() if name != "kPageTemplateCacheClear"}
 
         for hook, table, slot, expected in specs:
             def hook_slot(table=table, slot=slot, expected=expected):
@@ -473,6 +569,8 @@ def verify(store, path):
             report.check(f"hook {hook}", hook_slot)
 
         for name, rva in addresses.items():
+            if name in layout_names:
+                continue
             if name.endswith("Vtable"):
                 report.check(f"RTTI {name} 0x{rva:x}", lambda n=name, r=rva: check_table(pe, n, r))
             elif name in DATA:
@@ -500,6 +598,14 @@ def verify(store, path):
         for field, (rva, expected) in plan.items():
             report.check(f"backend {field} 0x{rva:x}",
                          lambda f=field, r=rva, e=expected: check_backend_site(pe, f, r, e))
+        report.check("backend skipDynamicResources initializer",
+                     lambda: check_config_int_initializer(pe, addresses["kSkipDynamicResourcesInit"],
+                                                          addresses["kSkipDynamicResources"]))
+        for site_name, site, start, opcode, rel_offset, end, target_name, target in online:
+            report.check(f"online {site_name} -> {target_name}",
+                         lambda s=site, a=start, o=opcode, r=rel_offset, e=end, t=target:
+                         check_encodes(pe, s, a, o, r, e, t))
+        report.check("menu cache ClearScene site", lambda: check_menu_cache(pe, menu_text, menu_fields))
     except (ValueError, KeyError, IndexError, struct.error, AssertionError, OSError) as error:
         report.failed += 1
         print(f"FAIL [{store}] input/source parsing: {error or type(error).__name__}")

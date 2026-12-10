@@ -14,7 +14,8 @@ namespace {
 constexpr char kRestartPopup[] = "Restart required";
 
 // Collapsed by default. Opening it grows the window, whose height follows the
-// content. Apply saves the chosen server; it takes effect after a restart.
+// content. Apply saves the chosen server and, where the game build allows it,
+// switches to it at once (BackendController); otherwise after a restart.
 RoomPanelAction DrawSettings(const RoomPanelState& state, float buttonWidth, size_t& server) {
     // The chooser starts at the saved server each time Settings is opened.
     static size_t choice = SIZE_MAX;
@@ -39,13 +40,17 @@ RoomPanelAction DrawSettings(const RoomPanelState& state, float buttonWidth, siz
     }
     ImGui::SameLine();
     RoomPanelAction action = RoomPanelAction::None;
-    ImGui::BeginDisabled(choice == state.savedServer);
+    ImGui::BeginDisabled(choice == state.savedServer || !state.canChangeServer);
     if (ImGui::Button("Apply", ImVec2(buttonWidth, 0))) {
         server = choice;
         action = RoomPanelAction::SaveServer;
-        ImGui::OpenPopup(kRestartPopup);
+        if (!state.liveServerSwitch) ImGui::OpenPopup(kRestartPopup);
     }
     ImGui::EndDisabled();
+    if (state.liveServerSwitch)
+        ImGui::TextWrapped("Apply logs the game in again to the new server on the main menu. "
+            "Both players must use the same server.");
+    if (!state.serverStatus.empty()) ImGui::TextWrapped("%s", state.serverStatus.c_str());
 
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal(kRestartPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {

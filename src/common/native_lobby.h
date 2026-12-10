@@ -1,7 +1,8 @@
 #pragma once
 
-// Layout shared by the Epic and Steam builds of HITMAN 3.300.0's native lobby
-// state machine (ZLobbyIdle, ZLobbyCreateLocalHost, ZLobbyConnected, ...).
+// The native lobby state machine (ZLobbyIdle, ZLobbyCreateLocalHost,
+// ZLobbyConnected, ...) of both builds. Field offsets come from each
+// storefront's offset header.
 
 #include "common/memory.h"
 
@@ -17,26 +18,30 @@ enum Request : int {
     kJoin = 4,
 };
 
-// Every lobby state keeps its shared lobby context at +0x20.
-inline void* Context(void* state) {
-    return state != nullptr ? ReadPointer(FieldPointer<void>(state, 0x20)) : nullptr;
+// Field offsets, from rva::kLobbyContext, kLobbyRequest, kLobbyDataDelegates.
+struct Fields {
+    size_t context;         // lobby state: shared lobby context
+    size_t request;         // context: pending request (int)
+    size_t dataDelegates;   // context: delegate list called on lobby-data writes
+};
+
+// Every lobby state keeps a pointer to the shared lobby context.
+inline void* Context(const Fields& fields, void* state) {
+    return state != nullptr ? ReadPointer(FieldPointer<void>(state, fields.context)) : nullptr;
 }
 
-// The pending request lives at context +0x50; nullptr when unreadable.
-inline int* RequestField(void* state) {
-    void* context = Context(state);
+// The pending request field; nullptr when unreadable.
+inline int* RequestField(const Fields& fields, void* state) {
+    void* context = Context(fields, state);
     if (context == nullptr) return nullptr;
-    int* field = FieldPointer<int>(context, 0x50);
+    int* field = FieldPointer<int>(context, fields.request);
     return IsReadable(field, sizeof(int)) ? field : nullptr;
 }
 
-inline int ReadRequest(void* state) {
-    const int* field = RequestField(state);
+inline int ReadRequest(const Fields& fields, void* state) {
+    const int* field = RequestField(fields, state);
     return field != nullptr ? *field : -1;
 }
-
-// Lobby-data writes are broadcast through a delegate list at context +0x150.
-constexpr size_t kLobbyDataDelegatesOffset = 0x150;
 
 // Native delegate record passed to the engine's delegate add/remove functions:
 // {free function, this-adjustment, member function, bound object}.

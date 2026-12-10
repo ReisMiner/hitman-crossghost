@@ -17,4 +17,11 @@ void StopMainMenuTracking(IPluginInterface* plugin);  // from the destructor
 // nullptr while hosting and joining may start; otherwise the reason for the UI.
 const char* MainMenuBlocker();
 
+// The main menu scene is loaded and playing (the title screen included).
+bool OnMainMenuScene();
+
+// The game is logging in again (server switch): Host and Join wait for the
+// Hub page of the new login.
+void ResetLoginTracking();
+
 } // namespace ghost

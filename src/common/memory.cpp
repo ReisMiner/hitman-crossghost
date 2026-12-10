@@ -51,7 +51,10 @@ void PointerHook::Restore() {
         DWORD ignored = 0;
         VirtualProtect(m_entry, sizeof(void*), oldProtect, &ignored);
     }
-    *this = {};
+    // m_original stays: a detour that another thread already entered calls it
+    // after the entry is restored (the DLL stays loaded, plugin_entry.cpp).
+    m_entry = nullptr;
+    m_detour = nullptr;
 }
 
 bool HookVtableSlot(PointerHook& hook, uintptr_t vtableRva, size_t index, uintptr_t expectedRva, void* detour) {
@@ -68,14 +71,30 @@ bool WriteCode(void* address, const void* bytes, size_t size) {
     return VirtualProtect(address, size, oldProtect, &ignored) != 0;
 }
 
-bool RedirectFunction(void* target, void* replacement) {
+bool CodePatch::Write(void* address, const void* bytes, size_t size) {
+    if (Applied()) return true;
+    if (size == 0 || size > kMaxSize || !IsReadable(address, size)) return false;
+    std::memcpy(m_original, address, size);
+    if (!WriteCode(address, bytes, size)) return false;
+    m_address = address;
+    m_size = size;
+    return true;
+}
+
+bool CodePatch::Redirect(void* target, void* replacement) {
     if (target == nullptr || replacement == nullptr) return false;
     uint8_t code[12] = {0x48, 0xb8};                // mov rax, imm64
     const auto address = reinterpret_cast<uint64_t>(replacement);
     std::memcpy(code + 2, &address, sizeof(address));
     code[10] = 0xff;                                // jmp rax
     code[11] = 0xe0;
-    return WriteCode(target, code, sizeof(code));
+    return Write(target, code, sizeof(code));
+}
+
+void CodePatch::Restore() {
+    if (!Applied()) return;
+    WriteCode(m_address, m_original, m_size);
+    *this = {};
 }
 
 bool ReadGameString(const void* pointer, std::string& value) {

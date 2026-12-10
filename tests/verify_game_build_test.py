@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import re
 import struct
 import tempfile
 import unittest
@@ -129,16 +130,64 @@ class VerificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unsupported hook"):
                 verifier.hooks(text.replace("rva::kLobbyIdleVtable,", "rva::kLobbyIdleVtable + 8,"))
 
+    @staticmethod
+    def addresses(store):
+        return verifier.offsets(verifier.source(ROOT / f"src/{store}/{store}_offsets.h"))
+
     def test_backend_alternatives_are_read_from_cpp(self):
         text = verifier.source(ROOT / "src/backend/backend_patch.cpp")
         for store in ("epic", "steam"):
-            plan = verifier.backend_plan(text, store)
-            self.assertEqual(set(plan), {"domain", "auth1", "auth2", "pin", "format", "length", "dynamic"})
+            addresses = self.addresses(store)
+            plan = verifier.backend_plan(text, store, addresses)
+            self.assertEqual(set(plan), {"domain", "auth1", "auth2", "pin", "format", "length", "repositoryCheck",
+                                         "skipDynamicResources", "skipDynamicResourcesInit"})
+            self.assertEqual(plan["domain"][0], addresses["kBackendDomain"])
             self.assertIn(b"https://{0}\0", plan["format"][1])
             self.assertIn(b"http://{0}\0\0", plan["format"][1])
-            self.assertEqual(plan["dynamic"][1], [b"\0", b"\1"])
+            self.assertEqual(plan["repositoryCheck"][1], [b"\0", b"\1"])
+            self.assertEqual(plan["skipDynamicResources"][1], [b"\0", b"\1"])
         changed = text.replace("{0x75, 0x08}", "{0x75, 0x09}")
-        self.assertEqual(verifier.backend_plan(changed, "epic")["auth1"][1][0], b"\x75\x09")
+        self.assertEqual(verifier.backend_plan(changed, "epic", self.addresses("epic"))["auth1"][1][0], b"\x75\x09")
+
+    def test_layouts_must_name_header_offsets(self):
+        text = verifier.source(ROOT / "src/backend/menu_cache.cpp")
+        for store in ("epic", "steam"):
+            fields = verifier.layout(text, "CacheLayout", f"k{store.title()}Cache", store, self.addresses(store))
+            self.assertEqual(set(fields), {"clearSceneSite", "cache", "clear"})
+        raw = text.replace("epic::rva::kPageTemplateCache,", "0x3158cc0,")
+        with self.assertRaisesRegex(ValueError, "is not a epic::rva offset"):
+            verifier.layout(raw, "CacheLayout", "kEpicCache", "epic", self.addresses("epic"))
+        with self.assertRaisesRegex(ValueError, "is not a steam::rva offset"):
+            verifier.layout(text.replace("steam::rva::kPageTemplateCache,", "epic::rva::kPageTemplateCache,"),
+                            "CacheLayout", "kSteamCache", "steam", self.addresses("steam"))
+
+    def test_online_checks_are_read_from_cpp(self):
+        text = verifier.source(ROOT / "src/backend/online_session.cpp")
+        for store in ("epic", "steam"):
+            fields, checks = verifier.online_checks(text, store, self.addresses(store))
+            self.assertEqual(len(fields), 6)
+            self.assertEqual(len(checks), 5)
+
+    def test_no_game_addresses_outside_offset_headers(self):
+        # Game updates change only src/epic/epic_offsets.h and src/steam/steam_offsets.h.
+        # Hex literals of five or more digits elsewhere in src/ must be one of
+        # these non-address constants.
+        allowed = {
+            0xf1232e50,   # ZConfigInt name hash (stable across builds)
+            0xfeef04bd,   # VS_FIXEDFILEINFO signature
+            0x3fffffff,   # engine string length mask
+            0x80000000,   # engine static string flag
+        }
+        headers = {ROOT / "src/epic/epic_offsets.h", ROOT / "src/steam/steam_offsets.h"}
+        found = []
+        for path in sorted((ROOT / "src").rglob("*")):
+            if path.suffix not in {".cpp", ".h"} or path in headers:
+                continue
+            for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                for literal in re.findall(r"\b0[xX]([0-9a-fA-F]{5,})u?\b", line):
+                    if int(literal, 16) not in allowed:
+                        found.append(f"{path.relative_to(ROOT)}:{line_number}: 0x{literal}")
+        self.assertEqual(found, [], "game addresses belong in the storefront offset headers")
 
     def test_cli_requires_explicit_input_and_reports_missing_file(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:

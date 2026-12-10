@@ -1,9 +1,27 @@
 #pragma once
 
-// Game addresses for the Steam build of HITMAN 3.300.0.0 (see game_build.h).
-// All values are RVAs relative to HITMAN3.exe. "slot N" is a vtable index.
+// Everything CrossGhost needs to know about the Steam build of HITMAN3.exe:
+// the executable's hash, every code and data address (RVAs relative to
+// HITMAN3.exe) and every game object field offset. After a game update this
+// file and epic/epic_offsets.h are the only ones to change; then check them
+// with scripts/verify-game-build.py (README, "Source layout").
+// "slot N" is a vtable index.
 
+#include <cstddef>
 #include <cstdint>
+#include <string_view>
+
+namespace ghost::steam {
+
+// --- Executable -----------------------------------------------------------------
+// SHA-256 of the supported HITMAN3.exe (3.300.0.0, 2026-11-26 patch). Any other
+// executable gets no backend patch and no hooks.
+inline constexpr std::string_view kExecutableSha256 =
+    "cdf33ee65c0cd511632428c768fe83916a6f943de7a290096ae7f999afc1d74e";
+// The game version a Steam host publishes as HostGameVersion.
+inline constexpr char kGameVersion[] = "3.300.0.0";
+
+} // namespace ghost::steam
 
 namespace ghost::steam::rva {
 
@@ -29,6 +47,11 @@ constexpr uintptr_t kLocalHostExit = 0x101f410;
 constexpr uintptr_t kSteamLobbyManagerVtable = 0x1f42978;
 constexpr uintptr_t kOpenInviteDialog = 0x1013890;
 
+// Lobby state fields (common/native_lobby.h).
+constexpr size_t kLobbyContext = 0x20;          // lobby state -> shared lobby context
+constexpr size_t kLobbyRequest = 0x50;          // context: pending request (int)
+constexpr size_t kLobbyDataDelegates = 0x150;   // context: delegate list called on lobby-data writes
+
 // --- Invites -----------------------------------------------------------------
 // Dispatches an accepted platform invite (lobby id string + details) to the UI.
 constexpr uintptr_t kInviteDispatcher = 0x1012930;
@@ -39,6 +62,7 @@ constexpr uintptr_t kUIInviteHandler = 0xb7f5c0;
 
 // --- Host public key -----------------------------------------------------------
 constexpr uintptr_t kNetworkContextPointer = 0x31a1380;     // ZNetworkManager +0x40
+constexpr size_t kNetworkKeyProvider = 0xb0;                 // network context: RakNet key provider
 constexpr uintptr_t kKeyToString = 0x157cd90;
 
 // --- Engine helpers ------------------------------------------------------------
@@ -46,5 +70,35 @@ constexpr uintptr_t kDelegateAdd = 0x6ad90;
 constexpr uintptr_t kSteamApiRunCallbacksImport = 0x1b66910;  // IAT entry
 constexpr uintptr_t kCodeStart = 0x1000;
 constexpr uintptr_t kCodeEnd = 0x1b6308c;                    // .text virtual end
+
+// --- Backend server patch (backend/backend_patch.cpp) ---------------------------
+// Derived from LocalGhost's signatures; verify-game-build.py checks the bytes.
+constexpr uintptr_t kBackendDomain = 0x2378878;        // ZConfigString with the host name (256-byte buffer)
+constexpr uintptr_t kBackendAuthSkip1 = 0xcc6d2c;      // jne skipping the custom-backend authentication path
+constexpr uintptr_t kBackendAuthSkip2 = 0xcc6d62;      // je  skipping the custom-backend authentication path
+constexpr uintptr_t kBackendCertPin = 0xfffb1d;        // jne enforcing IOI's certificate pin
+constexpr uintptr_t kBackendUrlFormat = 0x1ee4388;     // "https://{0}" URL format string
+constexpr uintptr_t kBackendUrlFormatLength = 0xcedb5d;   // its length, an instruction operand
+// ZConfigInt values. Nonzero repository check: online repository and dynamic
+// resource failures end the login. Nonzero skip: the login reports the
+// dynamic resources as loaded without downloading or mounting anything.
+constexpr uintptr_t kRepositoryCheck = 0x3c272c8;
+constexpr uintptr_t kSkipDynamicResources = 0x3c272e8;
+constexpr uintptr_t kSkipDynamicResourcesInit = 0x15c90;  // that ZConfigInt's static initializer
+
+// --- Online login and logout (backend/online_session.cpp) -----------------------
+constexpr uintptr_t kOnlineRequest = 0x3169e60;        // 0 logout, 1 login
+constexpr uintptr_t kOnlineLoginReason = 0x3169ea0;
+constexpr uintptr_t kOnlineState = 0x31698f8;          // ZOnlineManager + 0x18
+// Instructions that must encode those globals (RIP-relative), checked at load.
+constexpr uintptr_t kTriggerFlowUpdateSite = 0xd296e0; // mov edx, [request]
+constexpr uintptr_t kDisconnectedCheckSite = 0xd2fc20; // cmp [request], 2 ... cmp [state], 5
+constexpr uintptr_t kLoginSite = 0xa9b580;             // mov [loginReason], eax; mov [request], 1
+
+// --- Main menu layouts (backend/menu_cache.cpp) ---------------------------------
+// In ZEntitySceneContext::ClearScene: mov byte [rcx+0xa8], 0; lea rcx, cache; call clear
+constexpr uintptr_t kClearScenePageCacheSite = 0xb2215;
+constexpr uintptr_t kPageTemplateCache = 0x3167400;    // ZPageTemplateCache (static)
+constexpr uintptr_t kPageTemplateCacheClear = 0xa84db0; // ZPageTemplateCache::Clear
 
 } // namespace ghost::steam::rva

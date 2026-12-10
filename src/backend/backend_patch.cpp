@@ -3,6 +3,8 @@
 
 #include "backend/backend_patch.h"
 #include "common/memory.h"
+#include "epic/epic_offsets.h"
+#include "steam/steam_offsets.h"
 
 #include <algorithm>
 #include <cstring>
@@ -11,7 +13,7 @@
 namespace ghost {
 namespace {
 
-// Patch sites (RVAs) in each HITMAN 3.300.0 build, derived from LocalGhost signatures.
+// Patch sites; the values are in the storefront offset headers.
 struct BackendLayout {
     uintptr_t domain;    // ZConfigString with the backend host name (256-byte buffer)
     uintptr_t auth1;     // jne skipping the custom-backend authentication path
@@ -19,11 +21,36 @@ struct BackendLayout {
     uintptr_t pin;       // jne enforcing IOI's certificate pin
     uintptr_t format;    // "https://{0}" URL format string
     uintptr_t length;    // length of that format string
-    uintptr_t dynamic;   // "use dynamic resources" flag
+    uintptr_t repositoryCheck;   // ZConfigInt value; nonzero: online repository / dynamic resource
+                                 // load failures end the login (ZOnlineManager::FetchOperationFailed)
+    uintptr_t skipDynamicResources;       // ZConfigInt value; nonzero: ZUpdateDynamicResourcesState
+                                          // reports success without downloading or mounting anything
+    uintptr_t skipDynamicResourcesInit;   // that ZConfigInt's static initializer
 };
 
-constexpr BackendLayout kEpicLayout{0x236bce8, 0xcc704c, 0xcc7082, 0xffd57d, 0x1ed9cf8, 0xceddbd, 0x3c18e88};
-constexpr BackendLayout kSteamLayout{0x2378878, 0xcc6d2c, 0xcc6d62, 0xfffb1d, 0x1ee4388, 0xcedb5d, 0x3c272c8};
+constexpr BackendLayout kEpicLayout{epic::rva::kBackendDomain, epic::rva::kBackendAuthSkip1,
+    epic::rva::kBackendAuthSkip2, epic::rva::kBackendCertPin, epic::rva::kBackendUrlFormat,
+    epic::rva::kBackendUrlFormatLength, epic::rva::kRepositoryCheck, epic::rva::kSkipDynamicResources,
+    epic::rva::kSkipDynamicResourcesInit};
+constexpr BackendLayout kSteamLayout{steam::rva::kBackendDomain, steam::rva::kBackendAuthSkip1,
+    steam::rva::kBackendAuthSkip2, steam::rva::kBackendCertPin, steam::rva::kBackendUrlFormat,
+    steam::rva::kBackendUrlFormatLength, steam::rva::kRepositoryCheck, steam::rva::kSkipDynamicResources,
+    steam::rva::kSkipDynamicResourcesInit};
+
+// The ZConfigInt initializer at `init` registers name hash `hash` and stores
+// its default in `value`: sub rsp, 0x28; mov edx, hash; ... mov dword [rip+rel32], imm32.
+bool IsConfigInt(uintptr_t init, uint32_t hash, uintptr_t value) {
+    const auto* code = GameAddress<uint8_t>(init);
+    if (!IsReadable(code, 0x26)) return false;
+    uint32_t encodedHash = 0;
+    int32_t rel = 0;
+    std::memcpy(&encodedHash, code + 5, sizeof(encodedHash));
+    std::memcpy(&rel, code + 0x1e, sizeof(rel));
+    return code[4] == 0xba && encodedHash == hash && code[0x1c] == 0xc7 && code[0x1d] == 0x05 &&
+        init + 0x26 + rel == value;
+}
+
+constexpr uint32_t kSkipDynamicResourcesHash = 0xf1232e50;
 
 using Bytes = std::vector<uint8_t>;
 
@@ -69,18 +96,34 @@ std::string BackendPatch::Status() const {
     return m_status;
 }
 
+bool BackendPatch::Applied() const {
+    std::lock_guard lock(m_mutex);
+    return !m_patches.empty();
+}
+
 void BackendPatch::Restore() {
+    std::lock_guard lock(m_mutex);
+    if (m_patches.empty()) return;
+    RestoreLocked();
+    m_status = "IOI backend";
+}
+
+void BackendPatch::RestoreLocked() {
     for (auto it = m_patches.rbegin(); it != m_patches.rend(); ++it) {
         if (IsReadable(it->address, it->installed.size()) &&
             !std::memcmp(it->address, it->installed.data(), it->installed.size()))
             WriteCode(it->address, it->original.data(), it->original.size());
     }
     m_patches.clear();
+    m_origin.clear();
 }
 
 bool BackendPatch::Apply(Storefront store, const std::string& url) {
     std::lock_guard lock(m_mutex);
-    if (!m_patches.empty()) return true;
+    if (!m_patches.empty()) {
+        if (m_origin == url) return true;
+        RestoreLocked();   // the plan below expects IOI's configuration
+    }
     try {
         if (store == Storefront::Unsupported) throw std::runtime_error("Unsupported backend executable");
         const ParsedOrigin origin = ParseOrigin(url);
@@ -113,7 +156,10 @@ bool BackendPatch::Apply(Storefront store, const std::string& url) {
         httpFormat.resize(12);
         add(layout.format, origin.https ? CString("https://{0}") : httpFormat, {CString("https://{0}"), httpFormat});
         add(layout.length, {static_cast<uint8_t>(origin.https ? 11 : 10)}, {{11}, {10}});
-        add(layout.dynamic, {0}, {{0}, {1}});
+        add(layout.repositoryCheck, {0}, {{0}, {1}});
+        if (!IsConfigInt(layout.skipDynamicResourcesInit, kSkipDynamicResourcesHash, layout.skipDynamicResources))
+            throw std::runtime_error("Backend patch signature mismatch");
+        add(layout.skipDynamicResources, {1}, {{0}, {1}});
         add(layout.domain, CString(origin.authority.c_str()), {});
 
         // Record each patch before writing it so a failure part-way through
@@ -124,10 +170,11 @@ bool BackendPatch::Apply(Storefront store, const std::string& url) {
             if (!WriteCode(added.address, added.installed.data(), added.installed.size()))
                 throw std::runtime_error("Backend memory update failed");
         }
+        m_origin = url;
         m_status = "Automatic backend: " + url;
         return true;
     } catch (const std::exception& error) {
-        Restore();
+        RestoreLocked();
         m_status = error.what();
         return false;
     }

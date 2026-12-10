@@ -15,6 +15,9 @@ struct RoomPanelState {
     bool canJoin = false;
     bool showClose = false;
     size_t savedServer = 0;       // Settings: index into kServers saved in the ini
+    bool liveServerSwitch = false; // Apply switches now instead of after a restart
+    bool canChangeServer = true;  // false while a room is open or a switch runs
+    std::string serverStatus;     // Settings: result of the last switch
 };
 
 enum class RoomPanelAction { None, Host, Join, Close, SaveServer };

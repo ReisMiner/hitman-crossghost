@@ -40,22 +40,25 @@ room client (127.0.0.1:<random>) ⇄ guest game
 
 ```
 src/plugin_entry.cpp      SDK exports; picks the Epic or Steam implementation
-src/game_build.*          Supported executables (SHA-256) and storefront detection
+src/game_build.*          Storefront detection (hashes are in the offset headers)
 src/backend/              Backend-origin patch (replaces the LocalGhost patcher)
 src/common/               Memory access, vtable/IAT hooks, game strings, lobby layout
 src/net/                  Room client, relay protocol, host proxy, metadata codec
-src/epic/                 Epic hooks; epic_offsets.h lists every game address used
-src/steam/                Steam hooks and lobby shim; steam_offsets.h lists addresses
+src/epic/                 Epic hooks; epic_offsets.h has everything build-specific
+src/steam/                Steam hooks and lobby shim; steam_offsets.h likewise
 src/ui/room_panel.*       The "CrossGhost" SDK window shared by both builds
 tests/                    Codec/proxy, room tunnel and installer tests
 scripts/                  Dependency download and game installation
 ```
 
-Game addresses are RVAs for the exact executables above. If the game updates,
-every value in `epic_offsets.h`, `steam_offsets.h` and the backend layouts in
-`backend_patch.cpp` must be re-derived; hook installation refuses to run if a
-vtable slot does not contain the expected function. After updating the hashes
-and offsets, check them against the installed executables (no game launch):
+Game addresses are RVAs for the exact executables above. Everything that
+depends on the game build is in two files: `src/epic/epic_offsets.h` and
+`src/steam/steam_offsets.h` (executable hash, code and data addresses, object
+field offsets; Steam also has the game version it publishes). After a game
+update, re-derive every value there; nothing else in `src/` holds an address,
+and a test fails if one is added elsewhere. Hook installation refuses to run if
+a vtable slot does not contain the expected function. Then check both files
+against the installed executables (no game launch):
 
 ```powershell
 python scripts/verify-game-build.py --epic '<Epic>\Retail\HITMAN3.exe' --steam '<Steam>\Retail\HITMAN3.exe'
@@ -133,9 +136,28 @@ plugin DLLs (including the pre-rename `GhostCrossplay.dll`) and enables
 - **Join:** open Ghost Mode, enter the code in the **CrossGhost** window
   and press **Join**.
 - **Server:** open **Settings** at the bottom of the window, choose
-  EU (`hitmanghost.ramon.cc`, the default) or US (`gm.hitmaps.com`), press
-  **Apply** and restart the game. Both players must use the same server. The
-  choice is saved in `Retail/mods/crossghost.ini`.
+  EU (`hitmanghost.ramon.cc`, the default) or US (`gm.hitmaps.com`) and press
+  **Apply**. Both players must use the same server. The choice is saved in
+  `Retail/mods/crossghost.ini`.
+- **Switching without a restart:** the game reads its backend when it logs in.
+  When the game is already logged in (CrossGhost enabled in the SDK mod list,
+  or another server applied in Settings), CrossGhost waits until you are on the
+  main menu with no room open, then logs the game out and in again to the new
+  server, after emptying the game's cache of main menu layouts so the new
+  server's tiles appear. Each server has its own profile, so the game then
+  shows its "profile changed" message and returns to the start page. Host and Join are
+  unavailable until it has finished.
+- **Disabling:** CrossGhost restores IOI's backend. On the main menu it then
+  logs the game out and in again to IOI the same way, with the same "profile
+  changed" message. CrossGhost then stays loaded but inactive until the game
+  exits (unloading it mid-session made the game freeze and close), so close
+  the game before replacing `CrossGhost.dll`. Disabled during a mission, the
+  game stays on the CrossGhost server until its next login.
+- **Dynamic resources:** at login the game downloads a resource package from
+  its backend and cannot swap it later in the same session. The CrossGhost
+  servers only send an empty placeholder, so while CrossGhost is active the
+  game skips that step and keeps IOI's package (or none, when the game started
+  with CrossGhost). IOI's item data then still loads after switching back.
 
 Do not run the Epic and Steam games on the same PC at the same time; both use
 UDP 30000 and 30001.

@@ -26,11 +26,15 @@
 
 #include <atomic>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
 namespace ghost::epic {
 namespace {
+
+// Lobby state fields of this build (common/native_lobby.h).
+constexpr lobby::Fields kLobby{rva::kLobbyContext, rva::kLobbyRequest, rva::kLobbyDataDelegates};
 
 using VoidMethod = void(__fastcall*)(void*);
 using UpdateMethod = void*(__fastcall*)(void*, void*);
@@ -86,12 +90,28 @@ struct Hooks {
 
 // --- Game patches -------------------------------------------------------------
 
+// Code patches, restored when the plugin unloads (the EOS ones point into
+// this DLL). Game thread (lobbies) and SDK UI thread (Init, shutdown).
+struct CodePatches {
+    std::mutex mutex;
+    CodePatch hostNatCheck;
+    CodePatch natWarningPopup;
+    CodePatch eosGetNatType;
+    CodePatch eosQueryNatType;
+
+    void RestoreAll() {
+        std::lock_guard lock(mutex);
+        for (CodePatch* patch : {&hostNatCheck, &natWarningPopup, &eosGetNatType, &eosQueryNatType}) patch->Restore();
+    }
+} g_codePatches;
+
 // The host's NAT check fails on a RakNet local-host lobby; skip it and its popup.
 void DisableHostNatWarning() {
     const uint8_t returnTrue[] = {0xb0, 0x01, 0xc3};   // mov al, 1; ret
     const uint8_t returnVoid[] = {0xc3};               // ret
-    WriteCode(GameAddress(rva::kHostNatCheck), returnTrue, sizeof(returnTrue));
-    WriteCode(GameAddress(rva::kNatWarningPopup), returnVoid, sizeof(returnVoid));
+    std::lock_guard lock(g_codePatches.mutex);
+    g_codePatches.hostNatCheck.Write(GameAddress(rva::kHostNatCheck), returnTrue, sizeof(returnTrue));
+    g_codePatches.natWarningPopup.Write(GameAddress(rva::kNatWarningPopup), returnVoid, sizeof(returnVoid));
 }
 
 int __fastcall EosGetNatTypeDetour(void*, int* natType) {
@@ -112,17 +132,14 @@ int __fastcall EosQueryNatTypeDetour(void* handle, const void*, void*, void(__fa
 }
 
 // EOS always reports an open NAT, so the game does not warn or refuse.
+// Retried on each call until EOS is loaded; does nothing once applied.
 void ReportOpenNatToEos() {
-    static std::atomic<bool> done{false};
-    if (done.exchange(true, std::memory_order_acq_rel)) return;
     HMODULE eos = GetModuleHandleW(L"EOSSDK-Win64-Shipping.dll");
-    if (eos == nullptr) {
-        done.store(false, std::memory_order_release);   // retry once EOS is loaded
-        return;
-    }
-    RedirectFunction(reinterpret_cast<void*>(GetProcAddress(eos, "EOS_P2P_GetNATType")),
+    if (eos == nullptr) return;
+    std::lock_guard lock(g_codePatches.mutex);
+    g_codePatches.eosGetNatType.Redirect(reinterpret_cast<void*>(GetProcAddress(eos, "EOS_P2P_GetNATType")),
         reinterpret_cast<void*>(&EosGetNatTypeDetour));
-    RedirectFunction(reinterpret_cast<void*>(GetProcAddress(eos, "EOS_P2P_QueryNATType")),
+    g_codePatches.eosQueryNatType.Redirect(reinterpret_cast<void*>(GetProcAddress(eos, "EOS_P2P_QueryNATType")),
         reinterpret_cast<void*>(&EosQueryNatTypeDetour));
 }
 
@@ -156,14 +173,14 @@ void EnableNativeUdp(bool hosting) {
     DisableHostNatWarning();
     ReportOpenNatToEos();
 
-    void* sockets = ReadPointer(FieldPointer<void>(rakPeer, 0x5a8));
+    void* sockets = ReadPointer(FieldPointer<void>(rakPeer, rva::kRakPeerSockets));
     void* socket = sockets != nullptr ? ReadPointer(sockets) : nullptr;
-    if (!IsReadable(socket, 0x88) || *static_cast<uintptr_t*>(socket) != GameBase() + rva::kRakNetSocketVtable) {
+    if (!IsReadable(socket, rva::kSocketOverride + sizeof(void*)) || *static_cast<uintptr_t*>(socket) != GameBase() + rva::kRakNetSocketVtable) {
         g_transportIssue.store("RakNet socket was not recognized");
         return;
     }
 
-    auto** overrideSlot = FieldPointer<void*>(socket, 0x80);
+    auto** overrideSlot = FieldPointer<void*>(socket, rva::kSocketOverride);
     void* layerOverride = *overrideSlot;
     if (layerOverride != nullptr &&
         (!IsReadable(layerOverride, sizeof(uintptr_t)) ||
@@ -209,9 +226,9 @@ bool SessionActive() {
 
 bool HasReplicaConnection(void* manager, uint64_t guid) {
     void* world = ReadPointer(FieldPointer<void>(manager, rva::kReplicaWorld));
-    if (world == nullptr || !IsReadable(world, 0x10)) return false;
+    if (world == nullptr || !IsReadable(world, rva::kReplicaWorldCount + sizeof(uint32_t))) return false;
     void* const* connections = static_cast<void* const*>(ReadPointer(world));
-    const uint32_t count = *FieldPointer<uint32_t>(world, 0x08);
+    const uint32_t count = *FieldPointer<uint32_t>(world, rva::kReplicaWorldCount);
     for (uint32_t i = 0; connections != nullptr && i < count && IsReadable(connections + i, sizeof(void*)); ++i) {
         void* connection = connections[i];
         if (IsReadable(FieldPointer<void>(connection, rva::kReplicaConnectionGuid), sizeof(uint64_t)) &&
@@ -224,8 +241,8 @@ bool HasReplicaConnection(void* manager, uint64_t guid) {
 // completes, so CrossGhost turns on the replica manager's auto-create flag
 // (+0x38) for the host. The guest must not do this: its session becomes active
 // only when the host accepts the mesh join, and until then the game drops every
-// replica it receives (0x1005150 registers nothing while the session is
-// inactive). If both sides create the connection on connect, the host sends
+// replica it receives (its replica allocator registers nothing while the
+// session is inactive). If both sides create the connection on connect, the host sends
 // its own ZNetPlayer straight away, the guest drops it, and the guest's player
 // registry can never bind the host's slot: the guest sees only itself and its
 // ready flag goes nowhere. A Steam peer creates its side natively, so mixed
@@ -283,11 +300,11 @@ void __fastcall ObserveHostLobbyWrite(void*, void* key, void* value) {
 }
 
 void SetHostLobbyObserver(void* state, bool add) {
-    void* context = lobby::Context(state);
+    void* context = lobby::Context(kLobby, state);
     if (context == nullptr) return;
     lobby::Delegate observer{reinterpret_cast<uintptr_t>(&ObserveHostLobbyWrite), 0, 0, reinterpret_cast<uintptr_t>(state)};
     GameFunction<lobby::DelegateListFn>(add ? rva::kDelegateAdd : rva::kDelegateRemove)(
-        FieldPointer<void>(context, lobby::kLobbyDataDelegatesOffset), &observer);
+        FieldPointer<void>(context, kLobby.dataDelegates), &observer);
     g_observedHostState = add ? state : nullptr;
 }
 
@@ -297,7 +314,7 @@ void __fastcall LocalHostEnterDetour(void* self) {
     BeginHostLobby();
     // The local-host path skips the state that publishes the game version.
     PublishHostLobbyField("HostGameVersion", g_gameVersion);
-    g_hostLobbyActive.store(lobby::Context(self) != nullptr, std::memory_order_release);
+    g_hostLobbyActive.store(lobby::Context(kLobby, self) != nullptr, std::memory_order_release);
     g_hooks.localHostEnter.Original<VoidMethod>()(self);
     SetHostLobbyObserver(self, true);
 }
@@ -322,7 +339,7 @@ void* __fastcall LobbyIdleUpdateDetour(void* state, void* transition) {
     }
 
     bool redirectToConnected = false;
-    if (int* request = lobby::RequestField(state)) {
+    if (int* request = lobby::RequestField(kLobby, state)) {
         redirectToConnected = g_guest.TakeJoinRequest(state, *request);
         if (!redirectToConnected && *request == lobby::kCreate) *request = lobby::kLocalHost;
     }
@@ -387,6 +404,7 @@ bool InstallHooks() {
 class EpicPlugin final : public IPluginInterface {
 public:
     ~EpicPlugin() override {
+        m_backend.Stop();
         StopMainMenuTracking(this);
         g_room.Stop();
         g_guest.Stop();
@@ -394,10 +412,12 @@ public:
         StopHostProxy();
         for (PointerHook* hook : g_hooks.All()) hook->Restore();
         g_hooksInstalled.store(false, std::memory_order_release);
+        g_codePatches.RestoreAll();
+        PluginDeleted(this);
     }
 
     void Init() override {
-        m_backendReady = m_backend.Apply();
+        m_backend.Init();
         StartMainMenuTracking(this);
         g_gameVersion = ReadGameVersion();
         // The room client delivers guest traffic here; native RakNet keeps UDP 30000.
@@ -406,8 +426,8 @@ public:
     }
 
     void OnEngineInitialized() override {
-        m_backendReady = m_backend.Apply();
         SyncMainMenuState();
+        m_backend.Start([] { return rooms::IsBusy(g_room.Get().state); });
         if (!g_hooksInstalled.load(std::memory_order_acquire)) InstallHooks();
     }
 
@@ -417,11 +437,12 @@ public:
         const bool hooks = g_hooksInstalled.load(std::memory_order_acquire);
         ui::RoomPanelState panel;
         panel.notice = hooks ? "" : "Unsupported game version; crossplay is disabled.";
-        if (!m_backendReady) panel.backendError = m_backend.Status();
+        panel.backendError = m_backend.Blocker();
+        const bool backendReady = panel.backendError.empty();
         panel.room = g_room.Get();
         const bool busy = rooms::IsBusy(panel.room.state);
         const char* menuBlocker = MainMenuBlocker();
-        panel.canHost = !menuBlocker && m_backendReady && IsHostLobbyReady() && !busy;
+        panel.canHost = !menuBlocker && backendReady && IsHostLobbyReady() && !busy;
         if (hooks && !busy && menuBlocker) {
             panel.notice = menuBlocker;
         } else if (hooks && !busy && !panel.canHost) {
@@ -429,10 +450,13 @@ public:
             const char* transport = g_transportIssue.load();
             if (panel.notice.ends_with("transport") && transport[0]) panel.notice += std::string(" (") + transport + ")";
         }
-        panel.canJoin = !menuBlocker && m_backendReady && hooks && !busy;
+        panel.canJoin = !menuBlocker && backendReady && hooks && !busy;
         panel.showClose = busy;
 
         panel.savedServer = m_backend.Selected();
+        panel.liveServerSwitch = m_backend.LiveSwitch();
+        panel.canChangeServer = !busy && !m_backend.Switching();
+        panel.serverStatus = m_backend.SwitchStatus();
 
         std::string code;
         size_t server = 0;
@@ -458,7 +482,6 @@ public:
 
 private:
     BackendController m_backend{*this, Storefront::Epic};
-    std::atomic<bool> m_backendReady{false};
 };
 
 } // namespace

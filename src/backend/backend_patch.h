@@ -13,7 +13,19 @@ namespace ghost {
 // backend configuration in memory. Replaces the external LocalGhost patcher.
 //
 // Every patch site is signature-checked before anything is written, and all
-// patches are reverted when this object is destroyed (SDK unload).
+// patches are reverted by Restore() and when this object is destroyed (SDK
+// unload).
+//
+// The patch also makes the game skip its dynamic resources update while it
+// uses a CrossGhost server. That update downloads a resource package from the
+// backend and mounts it, and the game cannot swap a mounted package within a
+// session ("Dynamic resources have changed within the same session"). The
+// CrossGhost servers only send an empty placeholder package, so without the
+// skip a CrossGhost login replaced IOI's package and IOI's item data no longer
+// loaded after switching back (failed sync, frozen loadout screen).
+//
+// The game reads the patched configuration when it logs in, so a change only
+// reaches a running session after the next login (see ServerSwitch).
 class BackendPatch {
 public:
     ~BackendPatch();
@@ -21,9 +33,12 @@ public:
     BackendPatch(const BackendPatch&) = delete;
     BackendPatch& operator=(const BackendPatch&) = delete;
 
-    // Idempotent: the first successful origin stays until the game restarts.
-    // Call on the game thread before online services start.
+    // Points the backend at `origin`. Applying the origin already in place does
+    // nothing; another origin replaces it. On failure nothing stays patched.
     bool Apply(Storefront store, const std::string& origin);
+    // Puts IOI's backend configuration back.
+    void Restore();
+    bool Applied() const;
     std::string Status() const;
 
 private:
@@ -33,9 +48,10 @@ private:
         std::vector<uint8_t> installed;
     };
 
-    void Restore();
+    void RestoreLocked();
 
     std::vector<Patch> m_patches;
+    std::string m_origin;   // origin of m_patches
     mutable std::mutex m_mutex;
     std::string m_status = "Backend not configured";
 };

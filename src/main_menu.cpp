@@ -1,5 +1,6 @@
 #include "main_menu.h"
 
+
 #include "Globals.h"
 #include "Hooks.h"
 #include "IPluginInterface.h"
@@ -49,7 +50,9 @@ void UpdateScene(ZEntitySceneContext* context, ESceneLoadingStage stage) {
 }
 
 HookResult<void> OnSetLoadingStage(void*, LoadingStageHook*, ZEntitySceneContext* context, ESceneLoadingStage stage) {
-    if (context != nullptr && context == PrimarySceneContext()) UpdateScene(context, stage);
+    if (context != nullptr && context == PrimarySceneContext()) {
+        UpdateScene(context, stage);
+    }
     return HookResult<void>(HookAction::Continue());
 }
 
@@ -98,6 +101,10 @@ void StopMainMenuTracking(IPluginInterface* plugin) {
     Hooks::ZEntitySceneContext_SetLoadingStage->RemoveDetoursWithContext(plugin);
     if (g_httpTracking.exchange(false)) Hooks::Http_WinHttpCallback->RemoveDetoursWithContext(plugin);
 }
+
+bool OnMainMenuScene() { return g_onMainMenu.load(std::memory_order_acquire); }
+
+void ResetLoginTracking() { g_loggedIn.store(false, std::memory_order_release); }
 
 const char* MainMenuBlocker() {
     if (!g_tracking.load(std::memory_order_acquire)) return nullptr;  // hooks unavailable: do not block

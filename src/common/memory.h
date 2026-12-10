@@ -37,7 +37,8 @@ T* FieldPointer(void* object, size_t offset) {
 void* ReadPointer(const void* address);
 
 // A single replaced function pointer: a vtable slot or an import table entry.
-// Restore() only writes the original back if our detour is still installed.
+// Restore() only writes the original back if our detour is still installed,
+// and Original() stays valid after it for detours still running.
 class PointerHook {
 public:
     // Replaces *entry with detour. When expected is set, the current value must
@@ -59,12 +60,28 @@ private:
 // point at the game function `expectedRva`.
 bool HookVtableSlot(PointerHook& hook, uintptr_t vtableRva, size_t index, uintptr_t expectedRva, void* detour);
 
-// Overwrites the start of a function with `mov rax, replacement; jmp rax`.
-// Permanent: used for small exported functions we never need to call again.
-bool RedirectFunction(void* target, void* replacement);
-
 // Writes raw bytes into executable memory.
 bool WriteCode(void* address, const void* bytes, size_t size);
+
+// Bytes written over code, restorable. Anything that points into this DLL must
+// be restored before the SDK unloads it, or the game later jumps into freed
+// memory.
+class CodePatch {
+public:
+    static constexpr size_t kMaxSize = 16;
+
+    // Saves the original bytes and writes `bytes`. Does nothing while applied.
+    bool Write(void* address, const void* bytes, size_t size);
+    // Overwrites the start of a function with `mov rax, replacement; jmp rax`.
+    bool Redirect(void* target, void* replacement);
+    void Restore();
+    bool Applied() const { return m_address != nullptr; }
+
+private:
+    void* m_address = nullptr;
+    uint8_t m_original[kMaxSize] = {};
+    size_t m_size = 0;
+};
 
 // The engine's ZString layout: length in the low 30 bits, then a char pointer.
 struct GameString {
