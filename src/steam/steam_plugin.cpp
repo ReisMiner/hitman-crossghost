@@ -124,14 +124,17 @@ bool IsGameCode(const void* pointer) {
 bool PublishKeyFromProvider(void* networkContext) {
     void* provider = networkContext != nullptr ? ReadPointer(FieldPointer<void>(networkContext, rva::kNetworkKeyProvider)) : nullptr;
     void** vtable = provider != nullptr ? static_cast<void**>(ReadPointer(provider)) : nullptr;
-    if (vtable == nullptr || !IsReadable(vtable + 2, 2 * sizeof(void*))) return false;
-    if (!IsGameCode(vtable[2]) || !IsGameCode(vtable[3])) return false;
+    constexpr size_t hasKeySlot = rva::kKeyProviderHasKeySlot;
+    constexpr size_t getKeySlot = rva::kKeyProviderGetKeySlot;
+    constexpr size_t slotCount = (hasKeySlot > getKeySlot ? hasKeySlot : getKeySlot) + 1;
+    if (vtable == nullptr || !IsReadable(vtable, slotCount * sizeof(void*))) return false;
+    if (!IsGameCode(vtable[hasKeySlot]) || !IsGameCode(vtable[getKeySlot])) return false;
 
     using HasKey = bool(__fastcall*)(void*);
     using GetKey = void*(__fastcall*)(void*);
     using KeyToString = void(__fastcall*)(void*, void*);
-    if (!reinterpret_cast<HasKey>(vtable[2])(provider)) return false;
-    void* key = reinterpret_cast<GetKey>(vtable[3])(provider);
+    if (!reinterpret_cast<HasKey>(vtable[hasKeySlot])(provider)) return false;
+    void* key = reinterpret_cast<GetKey>(vtable[getKeySlot])(provider);
     if (key == nullptr || !IsReadable(key, 24)) return false;
 
     alignas(16) GameString text = {};

@@ -261,29 +261,29 @@ def check_table(pe, name, rva):
     return f"{actual}, COL offset {displacement}" + (f", base {expected}" if inherited else "")
 
 
-# Reviewed Epic 3.300.0 leaves, deliberately independent of game_build.h: a new
+# Reviewed Epic 3.300.1 leaves, deliberately independent of game_build.h: a new
 # supported hash must not silently inherit exceptions reviewed for this image.
 # 3.290.1 Idle/LocalHost pseudocode is retained in build/game-update-3.290.1/epic-evidence.json
-# (ev_264073a5..., ev_c5a33334...). The 3.300.0 leaves were re-reviewed from
+# (ev_264073a5..., ev_c5a33334...). The 3.300.1 leaves were re-reviewed from
 # disassembly: Idle's slot 10 still switches on request 2/3/4 and returns the
 # same transition type hashes (0x44f8c95, 0xd82d158, 0x97e2a2f); LocalHost's
 # slot 10 still leaves on request 1 (hash 0xce0ccde); ZLobbyConnected's slot 10
 # is the generic "no transition" leaf. These checks establish hash-bound,
 # RTTI-identified vtable entry boundaries; they do not infer complete bodies
 # from padding or assert execution of the functions.
-REVIEWED_EPIC_SHA256 = "4e2dfc5c8894be15b49bb2f034d069f3359fa9dcd31cdbb3879c84fc07b5701a"
+REVIEWED_EPIC_SHA256 = "d5faf22ce8128d8cc9b849ec2598fd70172012c320b9bcf81aa784df4a093fe8"
 REVIEWED_EPIC_VTABLE_LEAVES = {
-    "kLobbyIdleUpdate": (0x100e470, "kLobbyIdleVtable", 10),
-    "kLocalHostUpdate": (0x101ad60, "kLocalHostVtable", 10),
-    "kConnectedUpdate": (0x113bd0, "kConnectedVtable", 10),
+    "kLobbyIdleUpdate": (0x100e8a0, "kLobbyIdleVtable", 10),
+    "kLocalHostUpdate": (0x101b220, "kLocalHostVtable", 10),
+    "kConnectedUpdate": (0x113e10, "kConnectedVtable", 10),
 }
-# NAT body extent [0xc57500, 0xc57553): the 3.290.1 body (pseudocode
-# ev_b0cc5cd2...) found again in 3.300.0 by its unique masked shape below; only
+# NAT body extent [0xc57af0, 0xc57b43): the 3.290.1 body (pseudocode
+# ev_b0cc5cd2...) found again in 3.300.1 by its unique masked shape below; only
 # the RIP-relative displacements differ, so the exact digest was re-taken.
 # The full 83-byte shape masks ONLY the five RIP-relative data displacements.
 # All instructions, short branches and both returns are fixed. The complete body
 # also has an exact digest, so even a masked operand change fails verification.
-NAT_BODY_SHA256 = "34a9733b57f55c366bce9386dcef0394b299fef3188f2e1695ea6fa3753034c5"
+NAT_BODY_SHA256 = "5db738624596f036a276015a6138250b5f7d7019ad200a41dabad631b218db39"
 NAT_BODY_SHAPE = (
     "48 8b 0d ?? ?? ?? ?? 4c 8b 05 ?? ?? ?? ?? 48 8b c1 48 c1 e8 3e a8 01 "
     "74 1d 0f b6 c1 48 8d 15 ?? ?? ?? ?? 48 8d 0c c2 48 2b ca 48 c1 f9 03 "
@@ -293,7 +293,7 @@ NAT_BODY_SHAPE = (
 
 
 def check_nat_body(pe, rva):
-    require(rva == 0xc57500, "NAT leaf RVA differs from reviewed boundary 0xc57500")
+    require(rva == 0xc57af0, "NAT leaf RVA differs from reviewed boundary 0xc57af0")
     body = pe.bytes(rva, 83)
     require(hashlib.sha256(body).hexdigest() == NAT_BODY_SHA256,
             "NAT leaf complete 83-byte body digest mismatch")
@@ -329,7 +329,7 @@ def check_code(pe, store, name, addresses, digest):
         return check_rakpeer_startup(pe, rva)
     if store != "epic" or name not in {*REVIEWED_EPIC_VTABLE_LEAVES, "kHostNatCheck"}:
         return pe.code_start(rva)
-    require(digest == REVIEWED_EPIC_SHA256, "reviewed leaf requires the reviewed Epic 3.300.0 image SHA256")
+    require(digest == REVIEWED_EPIC_SHA256, "reviewed leaf requires the reviewed Epic 3.300.1 image SHA256")
     pe.code_boundary(rva)  # Still reject non-code, .pdata interiors and unpadded leaves.
     if name == "kHostNatCheck":
         return check_nat_body(pe, rva)
@@ -516,6 +516,47 @@ def check_menu_cache(pe, text, fields):
     return f"lea rcx, 0x{cache:x}; call 0x{clear:x}"
 
 
+# The game's own HostPublicKey code (ZNetworkState_Connected) asks the network
+# key provider (rbx) HasKey, then GetKey, then loads the "HostPublicKey" string:
+#   mov rax,[rbx]; mov rcx,rbx; call [rax+HasKey*8]; test al,al; je ...
+#   mov rax,[rbx]; mov rcx,rbx; call [rax+GetKey*8]; lea rcx,"HostPublicKey"
+# steam_plugin.cpp's PublishKeyFromProvider calls the same two slots.
+HOST_KEY_CALLS = re.compile(
+    rb"\x48\x8b\x03\x48\x8b\xcb\xff\x50(.)\x84\xc0(?:\x74.|\x0f\x84....)"
+    rb"\x48\x8b\x03\x48\x8b\xcb\xff\x50(.)\x48\x8d\x0d(....)", re.S)
+
+
+def slot_constants(text):
+    return {name: number(value) for name, value in
+            re.findall(r"constexpr\s+size_t\s+(k\w+Slot)\s*=\s*([^;]+);", text)}
+
+
+def check_key_provider_slots(pe, slots):
+    has_key, get_key = slots["kKeyProviderHasKeySlot"], slots["kKeyProviderGetKeySlot"]
+    strings = set()
+    for section, flags in zip(pe.sections, pe.flags):
+        if not flags & 0x20000000:
+            _, virtual, start, raw_size, _ = section
+            data = pe.bytes(start, min(virtual, raw_size))
+            strings.update(start + match.start() + 1 for match in re.finditer(rb"\0HostPublicKey\0", data))
+    require(strings, "no \"HostPublicKey\" string")
+    found = set()
+    for section, flags in zip(pe.sections, pe.flags):
+        if flags & 0x20000000:
+            _, virtual, start, raw_size, _ = section
+            data = pe.bytes(start, min(virtual, raw_size))
+            for match in HOST_KEY_CALLS.finditer(data):
+                end = start + match.end()
+                if end + struct.unpack("<i", match[3])[0] in strings:
+                    found.add((match[1][0], match[2][0]))
+    require(len(found) == 1, f"expected one HasKey/GetKey call pair before \"HostPublicKey\", got {sorted(found)}")
+    has_disp, get_disp = next(iter(found))
+    require((has_disp, get_disp) == (has_key * 8, get_key * 8),
+            f"game calls HasKey slot {has_disp // 8} and GetKey slot {get_disp // 8}; "
+            f"header has {has_key} and {get_key}")
+    return f"game calls HasKey slot {has_key}, GetKey slot {get_key}"
+
+
 class Report:
     def __init__(self, store):
         self.store = store
@@ -594,6 +635,8 @@ def verify(store, path):
             report.check("Steam callback IAT", steam_import)
             report.check("Steam code bounds",
                          lambda: pe.code_range(addresses["kCodeStart"], addresses["kCodeEnd"]))
+            report.check("Steam key provider slots",
+                         lambda: check_key_provider_slots(pe, slot_constants(header)))
 
         for field, (rva, expected) in plan.items():
             report.check(f"backend {field} 0x{rva:x}",
