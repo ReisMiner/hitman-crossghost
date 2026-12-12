@@ -1,8 +1,7 @@
 # CrossGhost
 
-A [ZHMModSDK](https://github.com/OrfeasZ/ZHMModSDK) plugin that lets an Epic
-and a Steam player play HITMAN 3 Ghost Mode together, on every Ghost Mode map
-of the CrossGhost Assets mod.
+A [ZHMModSDK](https://github.com/OrfeasZ/ZHMModSDK) mod that lets an Epic players play HITMAN 3 Ghost Mode together with Steam players or other Epic players. Two steam gamers are of course also possible.
+Every map of the [Ghost Mode](https://www.nexusmods.com/hitman3/mods/260) mod is supported.
 
 ## Installation and Usage for Gamers
 
@@ -117,7 +116,7 @@ release, including the merge request numbers referenced in their titles.
 
 ## Install
 
-Install the same DLL on both PCs. ZHMModSDK 4.2.1 and CrossGhost Assets must
+Install the same DLL on both PCs. ZHMModSDK 4.2.1 and Ghost Mode mod must
 already be installed. Close HITMAN, then (elevated for Program Files):
 
 ```powershell
