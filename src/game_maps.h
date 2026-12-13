@@ -53,9 +53,10 @@ inline void FillContractFromPreset(metadata::Fields& fields) {
 // The Steam DLC that unlocks a room's map; app 0 when the map needs none or is
 // unknown. A contract names its location in Metadata.Entitlements on the
 // CrossGhost server, and the game unlocks each location with one Steam app
-// (HITMAN3.exe 3.300, ZPackageManagerSteam). Miami, Santa Fortuna and the ICA
-// Facility need none. Sapienza (app 3345740) is not checked: the server never
-// lists that app, so the game may not count it either.
+// (HITMAN3.exe 3.300, ZPackageManagerSteam). Free accounts (the free starter
+// pack) keep the ICA Facility, Sapienza, Hawke's Bay, Miami and Santa Fortuna in
+// Ghost Mode, so those maps need none. Their server contracts list no
+// entitlements, so the game shows them as available and the Epic check skips them.
 struct SteamDlc {
     uint32_t app = 0;
     std::string_view name;
@@ -77,7 +78,6 @@ inline SteamDlc SteamDlcForMap(const metadata::Fields& fields) {
         {"a13c32cc-d337-4b1e-a996-412469c01695", {1843460, h1}}, // Bangkok
         {"581504c1-6336-4f9c-b53f-16a6436e199a", {1843460, h1}}, // Colorado
         {"006117fc-4c7b-4053-9a43-410a9fa7f7f1", {1843460, h1}}, // Hokkaido
-        {"8fcf8f5d-0fe9-47d7-bff3-d747d0cd1e89", {1829592, h2}}, // Hawke's Bay
         {"611afe7f-e150-4098-9858-db16ec2a125f", {1829592, h2}}, // Mumbai
         {"38d4803c-2622-47ba-8e57-a3d3fb10e025", {1829592, h2}}, // Whittleton Creek
         {"c4a70bbe-7f67-43ea-9e9d-b3184a61b8a5", {1829592, h2}}, // Isle of Sgail

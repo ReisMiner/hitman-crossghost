@@ -70,9 +70,10 @@ int main() {
         const std::pair<const char*, uint32_t> dlcs[] = {
             {"566ec2b6-27d4-4ade-b38e-7a63877724aa", 0},       // ICA Facility: free
             {"59d1caab-2056-4f4b-a921-9958ef0a88eb", 1843460}, // Paris
-            {"457f18d3-0075-4a3c-aab0-bded15748138", 0},       // Sapienza: not checked
-            {"8fcf8f5d-0fe9-47d7-bff3-d747d0cd1e89", 1829592}, // Hawke's Bay
-            {"d72d7cc9-ee26-4c7d-857a-75abdc9ccb61", 0},       // Miami preset: contract lists none
+            {"457f18d3-0075-4a3c-aab0-bded15748138", 0},       // Sapienza: free
+            {"8fcf8f5d-0fe9-47d7-bff3-d747d0cd1e89", 0},       // Hawke's Bay: free
+            {"611afe7f-e150-4098-9858-db16ec2a125f", 1829592}, // Mumbai: other HITMAN 2 maps still need it
+            {"d72d7cc9-ee26-4c7d-857a-75abdc9ccb61", 0},       // Miami preset: free
             {"f5d7c89d-1428-42b2-b3cb-acaa036e246d", 0},       // Santa Fortuna preset
             {"5352638d-41e4-4761-845b-5a963c172af2", 1829590}, // New York
             {"5e895adf-9879-44d9-b43f-13bb24e897bc", 1829590}, // Haven Island
