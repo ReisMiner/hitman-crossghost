@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Verify source RVAs against explicitly supplied, offline x64 game PE files.
+"""Verify a kKnownBuilds entry against explicitly supplied, offline x64 game PE files.
 
 Usage: python scripts/verify-game-build.py --epic PATH --steam PATH
-Either storefront may be omitted. Nothing is executed, patched, or discovered
-automatically. A successful code-start check establishes structural plausibility,
+Either storefront may be omitted. Each file's SHA-256 selects its entry in
+kKnownBuilds (src/epic/epic_offsets.h, src/steam/steam_offsets.h); every field
+of the entry is checked by its FieldKind. This is independent of the C++
+signature scanner, which produced the entry. Nothing is executed, patched, or
+discovered automatically. A successful code-start check establishes structural plausibility,
 not the semantic identity of an unhooked helper. Runtime-only object fields and
 initialized backend configuration cannot be verified from an installed image.
 """
@@ -44,15 +47,73 @@ def number(text):
     return int(text, 16 if text.lower().startswith("0x") else 10)
 
 
-def offsets(text):
-    declarations = re.findall(r"constexpr\s+uintptr_t\s+(\w+)\s*=\s*([^;]+);", text)
-    require(declarations, "no constexpr uintptr_t offsets found")
-    result = {name: number(value) for name, value in declarations}
-    require(len(result) == len(declarations), "duplicate offset declarations")
+def balanced(text, start):
+    """Index just past the brace group that opens at text[start]."""
+    require(text[start] == "{", "expected {")
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    raise ValueError("unbalanced braces")
+
+
+def designated(body):
+    """Dotted field name -> value of a C++ designated initializer list."""
+    fields, stack = {}, []
+    for match in re.finditer(r"\.(\w+)\s*=\s*(\{|0[xX][0-9a-fA-F]+|[0-9]+)\s*,?|\}\s*,?|(\S)", body):
+        require(match[3] is None, f"unsupported initializer text {match[3]!r}")
+        if match[1] is None:
+            require(stack, "unbalanced } in initializer")
+            stack.pop()
+            continue
+        name = ".".join(stack + [match[1]])
+        if match[2] == "{":
+            stack.append(match[1])
+        else:
+            require(name not in fields, f"duplicate initializer {name}")
+            fields[name] = number(match[2])
+    require(not stack, "unbalanced { in initializer")
+    return fields
+
+
+def known_builds(text):
+    """[(version, sha256, {field: value})] of `kKnownBuilds`, in table order."""
+    table = re.search(r"\bkKnownBuilds\s*\[\s*\]\s*=\s*\{", text)
+    require(table, "no kKnownBuilds table")
+    body_end = balanced(text, table.end() - 1)
+    body = text[table.end():body_end - 1]
+    result, position = [], 0
+    while True:
+        entry = re.compile(r'\s*\{\s*"([0-9.]+)"\s*,\s*"([0-9a-f]{64})"\s*,\s*(?=\{)').match(body, position)
+        if entry is None:
+            require(not body[position:].strip(), f"unparsed kKnownBuilds text: {body[position:].strip()[:60]!r}")
+            break
+        fields_end = balanced(body, entry.end())
+        closing = re.compile(r"\s*\}\s*,?").match(body, fields_end)
+        require(closing, "unterminated kKnownBuilds entry")
+        result.append((entry[1], entry[2], designated(body[entry.end() + 1:fields_end - 1])))
+        position = closing.end()
+    require(result, "empty kKnownBuilds table")
+    require(len({sha for _, sha, _ in result}) == len(result), "duplicate SHA-256 in kKnownBuilds")
     return result
 
 
-def hooks(text):
+def field_kinds(text):
+    """Field -> FieldKind name, from the header's ForEachField."""
+    visits = re.findall(r'visit\("([\w.]+)",\s*FieldKind::(\w+),\s*o\.([\w.]+)\)', text)
+    require(visits, "no ForEachField visits")
+    for name, _, member in visits:
+        require(name == member, f"ForEachField names {name!r} for o.{member}")
+    result = {name: kind for name, kind, _ in visits}
+    require(len(result) == len(visits), "duplicate ForEachField visit")
+    return result
+
+
+def hooks(text, slots):
     arrays = re.findall(r"const\s+Spec\s+specs\s*\[\s*\]\s*=\s*\{(.*?)\};", text, re.S)
     require(len(arrays) == 1, "expected exactly one hook Spec array")
     rows = re.findall(r"\{([^{}]+)\}", arrays[0])
@@ -62,11 +123,12 @@ def hooks(text):
     result = []
     for row in rows:
         match = re.fullmatch(
-            r"\s*g_hooks\.(\w+)\s*,\s*rva::(\w+)\s*,\s*(\d+)\s*,"
-            r"\s*rva::(\w+)\s*,\s*&\w+\s*", row)
+            r"\s*g_hooks\.(\w+)\s*,\s*o\.(\w+)\s*,\s*(k\w+Slot)\s*,"
+            r"\s*o\.(\w+)\s*,\s*&\w+\s*", row)
         require(match, f"unsupported hook specification: {row.strip()}")
         name, table, slot, expected = match.groups()
-        result.append((name, table, int(slot), expected))
+        require(slot in slots, f"unknown slot constant {slot}")
+        result.append((name, table, slots[slot], expected))
     return result
 
 
@@ -225,28 +287,29 @@ class Image(_inspect_pe.PE):
 # Interface identities are checked through the RTTI hierarchy for multiple-
 # inheritance tables; the COL offset must select the intended interface subobject.
 TABLES = {
-    "kLobbyIdleVtable": ("ZLobbyIdle", 0, False),
-    "kLocalHostVtable": ("ZLobbyCreateLocalHost", 0, False),
-    "kConnectedVtable": ("ZLobbyConnected", 0, False),
-    "kLobbyConnectedVtable": ("ZLobbyConnected", 0, False),
-    "kLobbyJoinVtable": ("ZLobbyJoin", 0, False),
-    "kMultiplayerIdleVtable": ("ZMultiplayerIdle", 0, False),
-    "kNetworkConnectingVtable": ("ZNetworkState_Connecting", 0, False),
-    "kNetworkConnectedVtable": ("ZNetworkState_Connected", 0, False),
-    "kRakPeerVtable": ("RakPeer", 0, False),
-    "kRakNetSocketVtable": ("RNS2_Windows", 0, False),
+    "lobbyIdleVtable": ("ZLobbyIdle", 0, False),
+    "localHostVtable": ("ZLobbyCreateLocalHost", 0, False),
+    "connectedVtable": ("ZLobbyConnected", 0, False),
+    "lobbyConnectedVtable": ("ZLobbyConnected", 0, False),
+    "lobbyJoinVtable": ("ZLobbyJoin", 0, False),
+    "multiplayerIdleVtable": ("ZMultiplayerIdle", 0, False),
+    "networkConnectingVtable": ("ZNetworkState_Connecting", 0, False),
+    "networkConnectedVtable": ("ZNetworkState_Connected", 0, False),
+    "rakPeerVtable": ("RakPeer", 0, False),
+    "rakNetSocketVtable": ("RNS2_Windows", 0, False),
     # Observed live in 3.290.1 (3.300.0 still clears +0x80 in the inline RNS2_Windows
     # constructor): RNS2_Windows +0x80 holds the primary (COL offset 0) pointer.
-    "kEpicSocketOverrideVtable": ("SocketLayerOverride", 0, True),
-    "kReplicaManagerVtable": ("ReplicaManager3", 0, True),
-    "kSteamLobbyManagerVtable": ("ZGameLobbyManagerSteam", 0, False),
+    "epicSocketOverrideVtable": ("SocketLayerOverride", 0, True),
+    "replicaManagerVtable": ("ReplicaManager3", 0, True),
+    "steamLobbyManagerVtable": ("ZGameLobbyManagerSteam", 0, False),
 }
-DATA = {"kNetworkStatePointer", "kUIStateMachineRoot", "kInviteDelegates", "kNetworkManager",
-        "kNetworkContextPointer", "kNetworkObject"}
 # ZConfigInt values patched as data (loader-initial contents may be zero-fill).
 CONFIG_INT_FIELDS = {"repositoryCheck", "skipDynamicResources"}
-FIELDS = {"kUIStateMachineOffset", "kUIContextOffset"}
-SPECIAL = {"kCodeStart", "kCodeEnd", "kSteamApiRunCallbacksImport"}
+# Data fields with a check of their own below.
+SPECIAL = {"steamApiRunCallbacksImport"}
+# Layout members (src/backend/backend_layouts.h), checked by the backend,
+# online and menu cache checks below rather than by kind.
+LAYOUTS = {"BackendLayout": "backend", "OnlineLayout": "online", "CacheLayout": "menuCache"}
 
 
 def check_table(pe, name, rva):
@@ -273,9 +336,9 @@ def check_table(pe, name, rva):
 # from padding or assert execution of the functions.
 REVIEWED_EPIC_SHA256 = "d5faf22ce8128d8cc9b849ec2598fd70172012c320b9bcf81aa784df4a093fe8"
 REVIEWED_EPIC_VTABLE_LEAVES = {
-    "kLobbyIdleUpdate": (0x100e8a0, "kLobbyIdleVtable", 10),
-    "kLocalHostUpdate": (0x101b220, "kLocalHostVtable", 10),
-    "kConnectedUpdate": (0x113e10, "kConnectedVtable", 10),
+    "lobbyIdleUpdate": (0x100e8a0, "lobbyIdleVtable", 10),
+    "localHostUpdate": (0x101b220, "localHostVtable", 10),
+    "connectedUpdate": (0x113e10, "connectedVtable", 10),
 }
 # NAT body extent [0xc57af0, 0xc57b43): the 3.290.1 body (pseudocode
 # ev_b0cc5cd2...) found again in 3.300.1 by its unique masked shape below; only
@@ -325,13 +388,13 @@ def check_rakpeer_startup(pe, rva):
 
 def check_code(pe, store, name, addresses, digest):
     rva = addresses[name]
-    if name == "kRakPeerStartup":
+    if name == "rakPeerStartup":
         return check_rakpeer_startup(pe, rva)
-    if store != "epic" or name not in {*REVIEWED_EPIC_VTABLE_LEAVES, "kHostNatCheck"}:
+    if store != "epic" or name not in {*REVIEWED_EPIC_VTABLE_LEAVES, "hostNatCheck"}:
         return pe.code_start(rva)
     require(digest == REVIEWED_EPIC_SHA256, "reviewed leaf requires the reviewed Epic 3.300.1 image SHA256")
     pe.code_boundary(rva)  # Still reject non-code, .pdata interiors and unpadded leaves.
-    if name == "kHostNatCheck":
+    if name == "hostNatCheck":
         return check_nat_body(pe, rva)
     reviewed_rva, table, slot = REVIEWED_EPIC_VTABLE_LEAVES[name]
     require(rva == reviewed_rva, f"leaf RVA differs from reviewed boundary 0x{reviewed_rva:x}")
@@ -386,33 +449,25 @@ def split_arguments(text):
     return result
 
 
-def layout(text, struct_name, variable, store, addresses):
-    """Field -> (header offset name, RVA) for `constexpr struct_name variable{...}`.
-
-    Every value must name an offset of the storefront's own header
-    (`store::rva::kName`), so all addresses stay in one file per storefront.
-    """
-    fields_match = re.search(r"struct\s+" + struct_name + r"\s*\{(.*?)\};", text, re.S)
+def layout(layouts_text, struct_name, addresses):
+    """Field -> (entry field name, RVA) of one backend_layouts.h struct in a
+    kKnownBuilds entry, such as backend.domain for BackendLayout::domain."""
+    fields_match = re.search(r"struct\s+" + struct_name + r"\s*\{(.*?)\};", layouts_text, re.S)
     require(fields_match, f"missing {struct_name}")
     fields = re.findall(r"uintptr_t\s+(\w+)\s*;", fields_match[1])
-    values = re.search(r"constexpr\s+" + struct_name + r"\s+" + variable + r"\s*\{([^}]+)\};", text)
-    require(values, f"missing {variable}")
-    names = []
-    for value in values[1].split(","):
-        named = re.fullmatch(r"\s*" + store + r"::rva::(\w+)\s*", value)
-        require(named, f"{variable}: {value.strip()!r} is not a {store}::rva offset")
-        require(named[1] in addresses, f"{variable}: {named[1]} is not in src/{store}/{store}_offsets.h")
-        names.append(named[1])
-    require(len(fields) == len(names), f"{struct_name} field/value count mismatch")
-    return {field: (name, addresses[name]) for field, name in zip(fields, names)}
+    require(fields, f"{struct_name} has no fields")
+    prefix = LAYOUTS[struct_name]
+    missing = [field for field in fields if f"{prefix}.{field}" not in addresses]
+    require(not missing, f"kKnownBuilds entry lacks {', '.join(prefix + '.' + field for field in missing)}")
+    return {field: (f"{prefix}.{field}", addresses[f"{prefix}.{field}"]) for field in fields}
 
 
 # Backend fields verified without a byte signature of their own.
 BACKEND_UNSIGNED = {"skipDynamicResourcesInit": "config-int-initializer"}
 
 
-def backend_plan(text, store, addresses):
-    layout_fields = layout(text, "BackendLayout", f"k{store.title()}Layout", store, addresses)
+def backend_plan(text, layouts_text, addresses):
+    layout_fields = layout(layouts_text, "BackendLayout", addresses)
     fields = list(layout_fields)
     layout_rvas = {field: rva for field, (_, rva) in layout_fields.items()}
     # Mirror the accepted byte alternatives from the patcher. SHA256 separately
@@ -471,13 +526,13 @@ def check_config_int_initializer(pe, init, value):
             "initializer does not register the skip-dynamic-resources name hash")
     require(code[0x1c:0x1e] == b"\xc7\x05", "initializer does not store a default with mov dword [rip+rel32]")
     target = rel32_target(pe, init, 0x1e, 0x26)
-    require(target == value, f"initializer stores to 0x{target:x}, not kSkipDynamicResources 0x{value:x}")
+    require(target == value, f"initializer stores to 0x{target:x}, not backend.skipDynamicResources 0x{value:x}")
     return f"{boundary}; registers 0x{SKIP_DYNAMIC_RESOURCES_HASH:x} and initializes 0x{value:x}"
 
 
-def online_checks(text, store, addresses):
+def online_checks(text, layouts_text, addresses):
     """Instruction checks of online_session.cpp's Verify, read from the C++."""
-    fields = layout(text, "OnlineLayout", f"k{store.title()}Online", store, addresses)
+    fields = layout(layouts_text, "OnlineLayout", addresses)
     calls = re.findall(r"EncodesTarget\(l\.(\w+),\s*(\d+),\s*\{([^}]*)\},\s*(\d+),\s*(\d+),\s*l\.(\w+)\)", text)
     require(calls, "no EncodesTarget checks in online_session.cpp")
     checks = []
@@ -509,10 +564,10 @@ def check_menu_cache(pe, text, fields):
     opcodes, prologue = byte_array(text, "kSiteOpcodes"), byte_array(text, "kClearPrologue")
     require(pe.bytes(site, len(opcodes)) == opcodes, "ClearScene site opcodes differ")
     require(pe.bytes(site + 14, 1) == b"\xe8", "ClearScene site has no call at +14")
-    require(rel32_target(pe, site, 10, 14) == cache, "ClearScene site does not load kPageTemplateCache")
-    require(rel32_target(pe, site, 15, 19) == clear, "ClearScene site does not call kPageTemplateCacheClear")
+    require(rel32_target(pe, site, 10, 14) == cache, "ClearScene site does not load menuCache.cache")
+    require(rel32_target(pe, site, 15, 19) == clear, "ClearScene site does not call menuCache.clear")
     require(pe.bytes(clear, len(prologue)) == prologue, "ZPageTemplateCache::Clear prologue differs")
-    require(not pe.executable(cache), "kPageTemplateCache lies in code")
+    require(not pe.executable(cache), "menuCache.cache lies in code")
     return f"lea rcx, 0x{cache:x}; call 0x{clear:x}"
 
 
@@ -531,8 +586,8 @@ def slot_constants(text):
             re.findall(r"constexpr\s+size_t\s+(k\w+Slot)\s*=\s*([^;]+);", text)}
 
 
-def check_key_provider_slots(pe, slots):
-    has_key, get_key = slots["kKeyProviderHasKeySlot"], slots["kKeyProviderGetKeySlot"]
+def check_key_provider_slots(pe, addresses):
+    has_key, get_key = addresses["keyProviderHasKeySlot"], addresses["keyProviderGetKeySlot"]
     strings = set()
     for section, flags in zip(pe.sections, pe.flags):
         if not flags & 0x20000000:
@@ -553,7 +608,7 @@ def check_key_provider_slots(pe, slots):
     has_disp, get_disp = next(iter(found))
     require((has_disp, get_disp) == (has_key * 8, get_key * 8),
             f"game calls HasKey slot {has_disp // 8} and GetKey slot {get_disp // 8}; "
-            f"header has {has_key} and {get_key}")
+            f"kKnownBuilds entry has {has_key} and {get_key}")
     return f"game calls HasKey slot {has_key}, GetKey slot {get_key}"
 
 
@@ -580,26 +635,31 @@ def verify(store, path):
     try:
         pe = Image(path)
         header = source(ROOT / f"src/{store}/{store}_offsets.h")
-        digest_match = re.search(r'\bkExecutableSha256\s*=\s*"([0-9a-f]{64})"\s*;', header)
-        require(digest_match, f"missing/invalid kExecutableSha256 in src/{store}/{store}_offsets.h")
+        builds = known_builds(header)
+        kinds = field_kinds(header)
         digest = hashlib.sha256(pe.data).hexdigest()
+        entry = next((build for build in builds if build[1] == digest), None)
         def identity():
-            require(digest == digest_match[1], f"expected {digest_match[1]}, got {digest}")
-            return digest
+            require(entry is not None, f"SHA256 {digest} is not in kKnownBuilds "
+                    f"(listed: {', '.join(version for version, _, _ in builds)})")
+            return f"{digest} = kKnownBuilds {entry[0]}"
         report.check("SHA256", identity)
-        addresses = offsets(header)
-        specs = hooks(source(ROOT / f"src/{store}/{store}_plugin.cpp"))
-        backend_text = source(ROOT / "src/backend/backend_patch.cpp")
-        plan = backend_plan(backend_text, store, addresses)
-        backend_names = {name for name, _ in layout(backend_text, "BackendLayout", f"k{store.title()}Layout",
-                                                    store, addresses).values()}
-        online_text = source(ROOT / "src/backend/online_session.cpp")
-        online_fields, online = online_checks(online_text, store, addresses)
+        require(entry is not None, "no kKnownBuilds entry to verify")
+        addresses = entry[2]
+        def complete():
+            missing, unknown = set(kinds) - set(addresses), set(addresses) - set(kinds)
+            require(not missing and not unknown, f"missing {sorted(missing)}, not in ForEachField {sorted(unknown)}")
+            return f"{len(addresses)} fields, as ForEachField lists them"
+        report.check("entry fields", complete)
+
+        slots = slot_constants(source(ROOT / "src/common/known_build.h")) | slot_constants(header)
+        specs = hooks(source(ROOT / f"src/{store}/{store}_plugin.cpp"), slots)
+        layouts_text = source(ROOT / "src/backend/backend_layouts.h")
+        plan = backend_plan(source(ROOT / "src/backend/backend_patch.cpp"), layouts_text, addresses)
+        online_fields, online = online_checks(source(ROOT / "src/backend/online_session.cpp"), layouts_text,
+                                              addresses)
         menu_text = source(ROOT / "src/backend/menu_cache.cpp")
-        menu_fields = layout(menu_text, "CacheLayout", f"k{store.title()}Cache", store, addresses)
-        # Checked below as layout members, not as function starts.
-        layout_names = backend_names | {name for name, _ in online_fields.values()} | {
-            name for name, _ in menu_fields.values() if name != "kPageTemplateCacheClear"}
+        menu_fields = layout(layouts_text, "CacheLayout", addresses)
 
         for hook, table, slot, expected in specs:
             def hook_slot(table=table, slot=slot, expected=expected):
@@ -610,40 +670,42 @@ def verify(store, path):
             report.check(f"hook {hook}", hook_slot)
 
         for name, rva in addresses.items():
-            if name in layout_names:
+            # Layout members get their own checks below; ZPageTemplateCache::Clear
+            # is also checked as a function start.
+            if name.split(".")[0] in LAYOUTS.values() and name != "menuCache.clear":
                 continue
-            if name.endswith("Vtable"):
+            kind = kinds.get(name)
+            if kind == "Vtable":
                 report.check(f"RTTI {name} 0x{rva:x}", lambda n=name, r=rva: check_table(pe, n, r))
-            elif name in DATA:
+            elif kind == "Data" and name not in SPECIAL:
                 def data_address(rva=rva):
                     section = pe.section(rva, 8)
                     require(not pe.executable(rva), "data pointer is in executable section")
                     return f"mapped data in {section[0]} (runtime contents not checked)"
                 report.check(f"data {name} 0x{rva:x}", data_address)
-            elif name in FIELDS:
+            elif kind == "Field":
                 print(f"INFO [{store}] {name}=0x{rva:x}: runtime object field; no offline identity check")
-            elif name not in SPECIAL:
+            elif kind == "Code":
                 report.check(f"code {name} 0x{rva:x}",
                              lambda n=name: check_code(pe, store, n, addresses, digest))
 
         if store == "steam":
             def steam_import():
-                dll, symbol = pe.import_at(addresses["kSteamApiRunCallbacksImport"])
+                dll, symbol = pe.import_at(addresses["steamApiRunCallbacksImport"])
                 require(dll.lower() == "steam_api64.dll" and symbol == "SteamAPI_RunCallbacks",
                         f"expected steam_api64.dll!SteamAPI_RunCallbacks, got {dll}!{symbol}")
                 return f"{dll}!{symbol}"
             report.check("Steam callback IAT", steam_import)
             report.check("Steam code bounds",
-                         lambda: pe.code_range(addresses["kCodeStart"], addresses["kCodeEnd"]))
-            report.check("Steam key provider slots",
-                         lambda: check_key_provider_slots(pe, slot_constants(header)))
+                         lambda: pe.code_range(addresses["codeStart"], addresses["codeEnd"]))
+            report.check("Steam key provider slots", lambda: check_key_provider_slots(pe, addresses))
 
         for field, (rva, expected) in plan.items():
             report.check(f"backend {field} 0x{rva:x}",
                          lambda f=field, r=rva, e=expected: check_backend_site(pe, f, r, e))
         report.check("backend skipDynamicResources initializer",
-                     lambda: check_config_int_initializer(pe, addresses["kSkipDynamicResourcesInit"],
-                                                          addresses["kSkipDynamicResources"]))
+                     lambda: check_config_int_initializer(pe, addresses["backend.skipDynamicResourcesInit"],
+                                                          addresses["backend.skipDynamicResources"]))
         for site_name, site, start, opcode, rel_offset, end, target_name, target in online:
             report.check(f"online {site_name} -> {target_name}",
                          lambda s=site, a=start, o=opcode, r=rel_offset, e=end, t=target:

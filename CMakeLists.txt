@@ -44,9 +44,29 @@ ghost_add_net_library(GhostNet)
 target_compile_definitions(GhostNet PRIVATE
     $<$<BOOL:${GHOST_DEVELOPMENT_SERVICE_OVERRIDE}>:GHOST_DEVELOPMENT_SERVICE_OVERRIDE>)
 
+# Game build identification and the offset scanner (src/scan/), shared by the
+# plugin, the scan tool and the tests. No game or SDK dependency.
+add_library(GhostGameBuild STATIC
+    src/game_build.cpp
+    src/common/sha256.cpp
+    src/scan/pe_image.cpp
+    src/scan/scan_epic.cpp
+    src/scan/scan_shared.cpp
+    src/scan/scan_steam.cpp
+    src/scan/scanner.cpp)
+target_include_directories(GhostGameBuild PUBLIC src)
+target_compile_definitions(GhostGameBuild PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(GhostGameBuild PRIVATE /utf-8 /W4)
+target_link_libraries(GhostGameBuild PUBLIC bcrypt version)
+
+# Offline: scans HITMAN3.exe files and prints their kKnownBuilds entries
+# (README, "Game updates").
+add_executable(CrossGhostScan tools/scan_game_build.cpp)
+target_compile_options(CrossGhostScan PRIVATE /utf-8 /W4)
+target_link_libraries(CrossGhostScan PRIVATE GhostGameBuild)
+
 add_library(CrossGhost SHARED
     src/plugin_entry.cpp
-    src/game_build.cpp
     src/main_menu.cpp
     src/backend/backend_controller.cpp
     src/backend/backend_patch.cpp
@@ -54,7 +74,6 @@ add_library(CrossGhost SHARED
     src/backend/menu_cache.cpp
     src/backend/online_session.cpp
     src/common/memory.cpp
-    src/common/sha256.cpp
     src/epic/epic_guest.cpp
     src/epic/epic_plugin.cpp
     src/steam/steam_lobby_shim.cpp
@@ -67,6 +86,7 @@ target_compile_definitions(CrossGhost PRIVATE
 target_compile_options(CrossGhost PRIVATE /utf-8)
 target_link_libraries(CrossGhost PRIVATE
     GhostNet
+    GhostGameBuild
     ZHMModSDK
     "${ZHMMODSDK_DIST_DIR}/lib/implot.lib"
     bcrypt
@@ -87,6 +107,31 @@ if(BUILD_TESTING)
     add_executable(GhostMemoryTests tests/memory_test.cpp src/common/memory.cpp)
     target_include_directories(GhostMemoryTests PRIVATE src)
     add_test(NAME memory COMMAND GhostMemoryTests)
+
+    add_executable(GhostScanTests tests/scan_test.cpp)
+    target_link_libraries(GhostScanTests PRIVATE GhostGameBuild)
+    add_test(NAME scanner COMMAND GhostScanTests)
+
+    # The scanner against the installed games: every field must match the
+    # known-builds table (or, after a game update, the scan must be clean).
+    # Only where the games are installed, so not in CI.
+    set(GHOST_EPIC_GAME "C:/Program Files/Epic Games/HITMAN3/Retail/HITMAN3.exe" CACHE FILEPATH
+        "Epic HITMAN3.exe for the scan-installed-games test")
+    set(GHOST_STEAM_GAME "C:/Program Files (x86)/Steam/steamapps/common/HITMAN 3/Retail/HITMAN3.exe" CACHE FILEPATH
+        "Steam HITMAN3.exe for the scan-installed-games test")
+    set(GHOST_INSTALLED_GAMES)
+    foreach(game IN ITEMS "${GHOST_EPIC_GAME}" "${GHOST_STEAM_GAME}")
+        if(CMAKE_HOST_WIN32 AND EXISTS "${game}")
+            list(APPEND GHOST_INSTALLED_GAMES "${game}")
+        endif()
+    endforeach()
+    if(GHOST_INSTALLED_GAMES)
+        add_test(NAME scan-installed-games COMMAND CrossGhostScan --quiet ${GHOST_INSTALLED_GAMES})
+        # The same through the Windows loader, as CrossGhost reads it in game.
+        add_test(NAME scan-installed-games-loaded COMMAND CrossGhostScan --quiet --loaded ${GHOST_INSTALLED_GAMES})
+    else()
+        message(STATUS "Skipping the scan-installed-games test (no installed HITMAN3.exe)")
+    endif()
 
     add_executable(GhostRelayTests tests/relay_metadata_test.cpp)
     target_link_libraries(GhostRelayTests PRIVATE GhostNetTesting)

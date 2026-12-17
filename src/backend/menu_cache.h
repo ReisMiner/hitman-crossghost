@@ -7,7 +7,7 @@
 // keeps the previous server's layouts. ServerSwitch empties it before logging
 // out, so the next pages are built from the new server's files.
 
-#include "game_build.h"
+#include "backend/backend_layouts.h"
 
 namespace ghost {
 
@@ -15,7 +15,7 @@ class MenuTemplateCache {
 public:
     // Checks that ClearScene still empties the cache where expected. Until it
     // succeeds Clear() does nothing.
-    bool Attach(Storefront store);
+    bool Attach(const CacheLayout& layout);
     bool Attached() const { return m_clear != nullptr; }
 
     // Game thread only, with no page loading (the switch runs on an idle main

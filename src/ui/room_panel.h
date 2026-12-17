@@ -10,6 +10,7 @@ namespace ghost::ui {
 struct RoomPanelState {
     std::string notice;           // optional plugin status, shown under the room status
     std::string backendError;     // shown only when the backend patch failed
+    std::string buildNote;        // the game is not a known build (offsets found by scanning)
     rooms::Snapshot room;
     bool canHost = false;
     bool canJoin = false;

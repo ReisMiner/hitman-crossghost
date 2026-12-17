@@ -24,7 +24,7 @@
 #include "net/room_client.h"
 #include "plugin_entry.h"
 #include "steam/steam_lobby_shim.h"
-#include "steam/steam_offsets.h"
+#include "game_build.h"
 #include "ui/room_panel.h"
 
 #include <atomic>
@@ -36,7 +36,10 @@ namespace ghost::steam {
 namespace {
 
 // Lobby state fields of this build (common/native_lobby.h).
-constexpr lobby::Fields kLobby{rva::kLobbyContext, rva::kLobbyRequest, rva::kLobbyDataDelegates};
+lobby::Fields Lobby() {
+    const Offsets& o = GameOffsets();
+    return {o.lobbyContext, o.lobbyRequest, o.lobbyDataDelegates};
+}
 
 using VoidMethod = void(__fastcall*)(void*);
 using UpdateMethod = void*(__fastcall*)(void*, void*);
@@ -116,17 +119,17 @@ void ResetSession() {
 
 bool IsGameCode(const void* pointer) {
     const auto address = reinterpret_cast<uintptr_t>(pointer);
-    return address >= GameBase() + rva::kCodeStart && address < GameBase() + rva::kCodeEnd;
+    return address >= GameBase() + GameOffsets().codeStart && address < GameBase() + GameOffsets().codeEnd;
 }
 
 // Reads the host's RakNet public key from the network context's key provider
 // (+0xb0) and publishes it as HostPublicKey.
 bool PublishKeyFromProvider(void* networkContext) {
-    void* provider = networkContext != nullptr ? ReadPointer(FieldPointer<void>(networkContext, rva::kNetworkKeyProvider)) : nullptr;
+    void* provider = networkContext != nullptr ? ReadPointer(FieldPointer<void>(networkContext, GameOffsets().networkKeyProvider)) : nullptr;
     void** vtable = provider != nullptr ? static_cast<void**>(ReadPointer(provider)) : nullptr;
-    constexpr size_t hasKeySlot = rva::kKeyProviderHasKeySlot;
-    constexpr size_t getKeySlot = rva::kKeyProviderGetKeySlot;
-    constexpr size_t slotCount = (hasKeySlot > getKeySlot ? hasKeySlot : getKeySlot) + 1;
+    const size_t hasKeySlot = GameOffsets().keyProviderHasKeySlot;
+    const size_t getKeySlot = GameOffsets().keyProviderGetKeySlot;
+    const size_t slotCount = (hasKeySlot > getKeySlot ? hasKeySlot : getKeySlot) + 1;
     if (vtable == nullptr || !IsReadable(vtable, slotCount * sizeof(void*))) return false;
     if (!IsGameCode(vtable[hasKeySlot]) || !IsGameCode(vtable[getKeySlot])) return false;
 
@@ -138,7 +141,7 @@ bool PublishKeyFromProvider(void* networkContext) {
     if (key == nullptr || !IsReadable(key, 24)) return false;
 
     alignas(16) GameString text = {};
-    GameFunction<KeyToString>(rva::kKeyToString)(&text, key);
+    GameFunction<KeyToString>(GameOffsets().keyToString)(&text, key);
     const uint32_t length = text.length & 0x3fffffffu;
     if (text.chars == nullptr || length == 0 || length > 4096 || !IsReadable(text.chars, length)) return false;
     g_hostKey.assign(text.chars, length);
@@ -159,7 +162,7 @@ void TryPublishHostKey() {
     lastAttempt = now;
     // Only the network manager owns the connected key provider; don't probe
     // the lobby state's +0xb0 before the network state exists.
-    PublishKeyFromProvider(ReadPointer(GameAddress(rva::kNetworkContextPointer)));
+    PublishKeyFromProvider(ReadPointer(GameAddress(GameOffsets().networkContextPointer)));
 }
 
 void __fastcall ObserveHostLobbyWrite(void*, void* key, void* value) {
@@ -169,11 +172,11 @@ void __fastcall ObserveHostLobbyWrite(void*, void* key, void* value) {
 }
 
 void ObserveHostLobby(void* state) {
-    void* context = lobby::Context(kLobby, state);
-    void* delegates = context != nullptr ? FieldPointer<void>(context, kLobby.dataDelegates) : nullptr;
+    void* context = lobby::Context(Lobby(), state);
+    void* delegates = context != nullptr ? FieldPointer<void>(context, Lobby().dataDelegates) : nullptr;
     if (delegates == nullptr || !IsReadable(delegates, 24)) return;
     lobby::Delegate observer{reinterpret_cast<uintptr_t>(&ObserveHostLobbyWrite), 0, 0, reinterpret_cast<uintptr_t>(state)};
-    GameFunction<lobby::DelegateListFn>(rva::kDelegateAdd)(delegates, &observer);
+    GameFunction<lobby::DelegateListFn>(GameOffsets().delegateAdd)(delegates, &observer);
 }
 
 void __fastcall LocalHostEnterDetour(void* self) {
@@ -182,7 +185,7 @@ void __fastcall LocalHostEnterDetour(void* self) {
     g_hostKey.clear();
     BeginHostLobby();
     ResetHostProxyPeer();
-    PublishHostLobbyField("HostGameVersion", kGameVersion);
+    PublishHostLobbyField("HostGameVersion", CurrentGameBuild().version);
     g_hooks.localHostEnter.Original<VoidMethod>()(self);
     g_hostActive.store(true, std::memory_order_release);
     ObserveHostLobby(self);
@@ -203,7 +206,7 @@ void __fastcall OpenInviteDialogDetour(void*) {}
 
 // The UI's invite handler is registered once the Ghost Mode menu has been opened.
 bool InviteHandlerReady() {
-    const uintptr_t list = GameBase() + rva::kInviteDelegates;
+    const uintptr_t list = GameBase() + GameOffsets().inviteDelegates;
     if (!IsReadable(reinterpret_cast<void*>(list), 32)) return false;
     const uint64_t flags = *reinterpret_cast<uint64_t*>(list + 16);
     const uintptr_t begin = *reinterpret_cast<uintptr_t*>(list);
@@ -217,7 +220,7 @@ bool InviteHandlerReady() {
     if (!IsReadable(reinterpret_cast<void*>(entries), count * 32)) return false;
     for (size_t i = 0; i < count; ++i) {
         const uintptr_t entry = entries + i * 32;
-        if (*reinterpret_cast<uintptr_t*>(entry) == GameBase() + rva::kUIInviteHandler &&
+        if (*reinterpret_cast<uintptr_t*>(entry) == GameBase() + GameOffsets().uiInviteHandler &&
             *reinterpret_cast<uintptr_t*>(entry + 24) != 0) return true;
     }
     return false;
@@ -229,7 +232,7 @@ void DispatchInvite() {
     ZString lobbyId(std::string_view("0"));
     ZString details[2] = {ZString(std::string_view("")), ZString(std::string_view(""))};
     using Dispatch = void(__fastcall*)(void*, ZString*, ZString*);
-    GameFunction<Dispatch>(rva::kInviteDispatcher)(nullptr, &lobbyId, details);
+    GameFunction<Dispatch>(GameOffsets().inviteDispatcher)(nullptr, &lobbyId, details);
 }
 
 void StartMetadataFetch() {
@@ -286,12 +289,12 @@ void DeliverPendingLobbyEnter() {
     if (state == nullptr) return;
     g_pendingLobbyEnter = nullptr;
     // ZLobbyJoin::OnExit clears the pointer if the state left before this tick.
-    if (!shim::Active() || !IsReadable(state, 8) || *static_cast<uintptr_t*>(state) != GameBase() + rva::kLobbyJoinVtable)
+    if (!shim::Active() || !IsReadable(state, 8) || *static_cast<uintptr_t*>(state) != GameBase() + GameOffsets().lobbyJoinVtable)
         return;
     alignas(8) uint8_t lobbyEnter[24] = {};
     *reinterpret_cast<uint64_t*>(lobbyEnter) = shim::kLobbyId;
     *reinterpret_cast<uint32_t*>(lobbyEnter + 16) = 1;   // k_EChatRoomEnterResponseSuccess
-    GameFunction<void(__fastcall*)(void*, void*)>(rva::kLobbyJoinOnLobbyEnter)(state, lobbyEnter);
+    GameFunction<void(__fastcall*)(void*, void*)>(GameOffsets().lobbyJoinOnLobbyEnter)(state, lobbyEnter);
 }
 
 void TickJoin() {
@@ -340,7 +343,7 @@ void __fastcall LobbyIdleEnterDetour(void* self) {
 
 void* __fastcall LobbyIdleUpdateDetour(void* self, void* transition) {
     if (!g_hostActive.load() && !shim::Active()) {
-        if (int* request = lobby::RequestField(kLobby, self); request != nullptr && *request == lobby::kCreate)
+        if (int* request = lobby::RequestField(Lobby(), self); request != nullptr && *request == lobby::kCreate)
             *request = lobby::kLocalHost;
     }
     return g_hooks.lobbyIdleUpdate.Original<UpdateMethod>()(self, transition);
@@ -367,15 +370,16 @@ void __fastcall LobbyConnectedEnterDetour(void* self) {
 
 bool InstallHooks() {
     struct Spec { PointerHook& hook; uintptr_t vtable; size_t slot; uintptr_t expected; void* detour; };
+    const Offsets& o = GameOffsets();
     const Spec specs[] = {
-        {g_hooks.lobbyIdleEnter, rva::kLobbyIdleVtable, 5, rva::kLobbyIdleEnter, &LobbyIdleEnterDetour},
-        {g_hooks.lobbyIdleUpdate, rva::kLobbyIdleVtable, 10, rva::kLobbyIdleUpdate, &LobbyIdleUpdateDetour},
-        {g_hooks.lobbyJoinEnter, rva::kLobbyJoinVtable, 5, rva::kLobbyJoinEnter, &LobbyJoinEnterDetour},
-        {g_hooks.lobbyJoinExit, rva::kLobbyJoinVtable, 6, rva::kLobbyJoinExit, &LobbyJoinExitDetour},
-        {g_hooks.lobbyConnectedEnter, rva::kLobbyConnectedVtable, 5, rva::kLobbyConnectedEnter, &LobbyConnectedEnterDetour},
-        {g_hooks.localHostEnter, rva::kLocalHostVtable, 5, rva::kLocalHostEnter, &LocalHostEnterDetour},
-        {g_hooks.localHostExit, rva::kLocalHostVtable, 6, rva::kLocalHostExit, &LocalHostExitDetour},
-        {g_hooks.openInviteDialog, rva::kSteamLobbyManagerVtable, 12, rva::kOpenInviteDialog, &OpenInviteDialogDetour},
+        {g_hooks.lobbyIdleEnter, o.lobbyIdleVtable, kStateEnterSlot, o.lobbyIdleEnter, &LobbyIdleEnterDetour},
+        {g_hooks.lobbyIdleUpdate, o.lobbyIdleVtable, kStateUpdateSlot, o.lobbyIdleUpdate, &LobbyIdleUpdateDetour},
+        {g_hooks.lobbyJoinEnter, o.lobbyJoinVtable, kStateEnterSlot, o.lobbyJoinEnter, &LobbyJoinEnterDetour},
+        {g_hooks.lobbyJoinExit, o.lobbyJoinVtable, kStateExitSlot, o.lobbyJoinExit, &LobbyJoinExitDetour},
+        {g_hooks.lobbyConnectedEnter, o.lobbyConnectedVtable, kStateEnterSlot, o.lobbyConnectedEnter, &LobbyConnectedEnterDetour},
+        {g_hooks.localHostEnter, o.localHostVtable, kStateEnterSlot, o.localHostEnter, &LocalHostEnterDetour},
+        {g_hooks.localHostExit, o.localHostVtable, kStateExitSlot, o.localHostExit, &LocalHostExitDetour},
+        {g_hooks.openInviteDialog, o.steamLobbyManagerVtable, kOpenInviteDialogSlot, o.openInviteDialog, &OpenInviteDialogDetour},
     };
     bool ok = true;
     for (const Spec& spec : specs) ok = ok && HookVtableSlot(spec.hook, spec.vtable, spec.slot, spec.expected, spec.detour);
@@ -384,7 +388,7 @@ bool InstallHooks() {
     HMODULE steamApi = GetModuleHandleW(L"steam_api64.dll");
     void* runCallbacks = steamApi ? reinterpret_cast<void*>(GetProcAddress(steamApi, "SteamAPI_RunCallbacks")) : nullptr;
     ok = ok && runCallbacks != nullptr &&
-        g_hooks.runCallbacks.Install(GameAddress<void*>(rva::kSteamApiRunCallbacksImport),
+        g_hooks.runCallbacks.Install(GameAddress<void*>(GameOffsets().steamApiRunCallbacksImport),
             reinterpret_cast<void*>(&RunCallbacksDetour), runCallbacks);
 
     if (!ok) for (PointerHook* hook : g_hooks.All()) hook->Restore();
@@ -428,6 +432,7 @@ public:
         const bool hooks = g_hooksInstalled.load();
         ui::RoomPanelState panel;
         panel.backendError = m_backend.Blocker();
+        panel.buildNote = ScannedBuildNote();
         const bool backendReady = panel.backendError.empty();
         panel.room = g_room.Get();
         const bool busy = g_joinBusy.load(std::memory_order_acquire) || rooms::IsBusy(panel.room.state);
@@ -470,7 +475,7 @@ public:
     }
 
 private:
-    BackendController m_backend{*this, Storefront::Steam};
+    BackendController m_backend{*this, GameOffsets().backend, GameOffsets().online, GameOffsets().menuCache};
 };
 
 } // namespace

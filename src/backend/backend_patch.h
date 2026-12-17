@@ -1,6 +1,6 @@
 #pragma once
 
-#include "game_build.h"
+#include "backend/backend_layouts.h"
 
 #include <cstdint>
 #include <mutex>
@@ -35,7 +35,7 @@ public:
 
     // Points the backend at `origin`. Applying the origin already in place does
     // nothing; another origin replaces it. On failure nothing stays patched.
-    bool Apply(Storefront store, const std::string& origin);
+    bool Apply(const BackendLayout& layout, const std::string& origin);
     // Puts IOI's backend configuration back.
     void Restore();
     bool Applied() const;

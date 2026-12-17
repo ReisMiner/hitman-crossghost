@@ -31,7 +31,9 @@ namespace ghost {
 // the same way after the plugin is gone.
 class BackendController {
 public:
-    BackendController(IPluginInterface& plugin, Storefront store) : m_plugin(plugin), m_store(store) {}
+    BackendController(IPluginInterface& plugin, const BackendLayout& backend, const OnlineLayout& online,
+        const CacheLayout& menuCache)
+        : m_plugin(plugin), m_backendLayout(backend), m_onlineLayout(online), m_cacheLayout(menuCache) {}
     ~BackendController() { Stop(); }
     BackendController(const BackendController&) = delete;
     BackendController& operator=(const BackendController&) = delete;
@@ -67,7 +69,9 @@ private:
     void Perform(ServerSwitch::Action action, const std::string& origin);
 
     IPluginInterface& m_plugin;
-    const Storefront m_store;
+    const BackendLayout m_backendLayout;
+    const OnlineLayout m_onlineLayout;
+    const CacheLayout m_cacheLayout;
     BackendPatch m_patch;
     OnlineSession m_session;
     MenuTemplateCache m_menuCache;

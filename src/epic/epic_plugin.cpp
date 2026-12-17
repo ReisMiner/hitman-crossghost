@@ -16,7 +16,7 @@
 #include "common/memory.h"
 #include "common/native_lobby.h"
 #include "epic/epic_guest.h"
-#include "epic/epic_offsets.h"
+#include "game_build.h"
 #include "main_menu.h"
 #include "net/deferred_room_close.h"
 #include "net/host_proxy.h"
@@ -34,7 +34,10 @@ namespace ghost::epic {
 namespace {
 
 // Lobby state fields of this build (common/native_lobby.h).
-constexpr lobby::Fields kLobby{rva::kLobbyContext, rva::kLobbyRequest, rva::kLobbyDataDelegates};
+lobby::Fields Lobby() {
+    const Offsets& o = GameOffsets();
+    return {o.lobbyContext, o.lobbyRequest, o.lobbyDataDelegates};
+}
 
 using VoidMethod = void(__fastcall*)(void*);
 using UpdateMethod = void*(__fastcall*)(void*, void*);
@@ -110,8 +113,8 @@ void DisableHostNatWarning() {
     const uint8_t returnTrue[] = {0xb0, 0x01, 0xc3};   // mov al, 1; ret
     const uint8_t returnVoid[] = {0xc3};               // ret
     std::lock_guard lock(g_codePatches.mutex);
-    g_codePatches.hostNatCheck.Write(GameAddress(rva::kHostNatCheck), returnTrue, sizeof(returnTrue));
-    g_codePatches.natWarningPopup.Write(GameAddress(rva::kNatWarningPopup), returnVoid, sizeof(returnVoid));
+    g_codePatches.hostNatCheck.Write(GameAddress(GameOffsets().hostNatCheck), returnTrue, sizeof(returnTrue));
+    g_codePatches.natWarningPopup.Write(GameAddress(GameOffsets().natWarningPopup), returnVoid, sizeof(returnVoid));
 }
 
 int __fastcall EosGetNatTypeDetour(void*, int* natType) {
@@ -143,21 +146,6 @@ void ReportOpenNatToEos() {
         reinterpret_cast<void*>(&EosQueryNatTypeDetour));
 }
 
-std::string ReadGameVersion() {
-    wchar_t executable[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) return {};
-    const DWORD size = GetFileVersionInfoSizeW(executable, nullptr);
-    std::vector<uint8_t> bytes(size);
-    VS_FIXEDFILEINFO* version = nullptr;
-    UINT fixedSize = 0;
-    if (!size || !GetFileVersionInfoW(executable, 0, size, bytes.data()) ||
-        !VerQueryValueW(bytes.data(), L"\\", reinterpret_cast<void**>(&version), &fixedSize) ||
-        fixedSize < sizeof(*version) || version->dwSignature != 0xfeef04bd) return {};
-    return std::to_string(HIWORD(version->dwFileVersionMS)) + "." + std::to_string(LOWORD(version->dwFileVersionMS)) +
-        "." + std::to_string(HIWORD(version->dwFileVersionLS)) + "." + std::to_string(LOWORD(version->dwFileVersionLS));
-}
-
 // --- Native transport ---------------------------------------------------------
 
 // The Epic build routes RakNet through an "EpicSocketOverride" whose Send is a
@@ -173,18 +161,18 @@ void EnableNativeUdp(bool hosting) {
     DisableHostNatWarning();
     ReportOpenNatToEos();
 
-    void* sockets = ReadPointer(FieldPointer<void>(rakPeer, rva::kRakPeerSockets));
+    void* sockets = ReadPointer(FieldPointer<void>(rakPeer, GameOffsets().rakPeerSockets));
     void* socket = sockets != nullptr ? ReadPointer(sockets) : nullptr;
-    if (!IsReadable(socket, rva::kSocketOverride + sizeof(void*)) || *static_cast<uintptr_t*>(socket) != GameBase() + rva::kRakNetSocketVtable) {
+    if (!IsReadable(socket, GameOffsets().socketOverride + sizeof(void*)) || *static_cast<uintptr_t*>(socket) != GameBase() + GameOffsets().rakNetSocketVtable) {
         g_transportIssue.store("RakNet socket was not recognized");
         return;
     }
 
-    auto** overrideSlot = FieldPointer<void*>(socket, rva::kSocketOverride);
+    auto** overrideSlot = FieldPointer<void*>(socket, GameOffsets().socketOverride);
     void* layerOverride = *overrideSlot;
     if (layerOverride != nullptr &&
         (!IsReadable(layerOverride, sizeof(uintptr_t)) ||
-         *static_cast<uintptr_t*>(layerOverride) != GameBase() + rva::kEpicSocketOverrideVtable)) {
+         *static_cast<uintptr_t*>(layerOverride) != GameBase() + GameOffsets().epicSocketOverrideVtable)) {
         g_transportIssue.store("EOS socket override was not recognized");
         return;
     }
@@ -219,20 +207,20 @@ void __fastcall NetworkConnectedEnterDetour(void* self) {
 // Sets the replica manager's per-connection enable flag (+0x38) before the
 // native handler runs.
 bool SessionActive() {
-    void* net = ReadPointer(GameAddress(rva::kNetworkObject));
-    return net != nullptr && IsReadable(FieldPointer<void>(net, rva::kNetworkSessionActive), 1) &&
-           *FieldPointer<uint8_t>(net, rva::kNetworkSessionActive) != 0;
+    void* net = ReadPointer(GameAddress(GameOffsets().networkObject));
+    return net != nullptr && IsReadable(FieldPointer<void>(net, GameOffsets().networkSessionActive), 1) &&
+           *FieldPointer<uint8_t>(net, GameOffsets().networkSessionActive) != 0;
 }
 
 bool HasReplicaConnection(void* manager, uint64_t guid) {
-    void* world = ReadPointer(FieldPointer<void>(manager, rva::kReplicaWorld));
-    if (world == nullptr || !IsReadable(world, rva::kReplicaWorldCount + sizeof(uint32_t))) return false;
+    void* world = ReadPointer(FieldPointer<void>(manager, GameOffsets().replicaWorld));
+    if (world == nullptr || !IsReadable(world, GameOffsets().replicaWorldCount + sizeof(uint32_t))) return false;
     void* const* connections = static_cast<void* const*>(ReadPointer(world));
-    const uint32_t count = *FieldPointer<uint32_t>(world, rva::kReplicaWorldCount);
+    const uint32_t count = *FieldPointer<uint32_t>(world, GameOffsets().replicaWorldCount);
     for (uint32_t i = 0; connections != nullptr && i < count && IsReadable(connections + i, sizeof(void*)); ++i) {
         void* connection = connections[i];
-        if (IsReadable(FieldPointer<void>(connection, rva::kReplicaConnectionGuid), sizeof(uint64_t)) &&
-            *FieldPointer<uint64_t>(connection, rva::kReplicaConnectionGuid) == guid) return true;
+        if (IsReadable(FieldPointer<void>(connection, GameOffsets().replicaConnectionGuid), sizeof(uint64_t)) &&
+            *FieldPointer<uint64_t>(connection, GameOffsets().replicaConnectionGuid) == guid) return true;
     }
     return false;
 }
@@ -249,7 +237,7 @@ bool HasReplicaConnection(void* manager, uint64_t guid) {
 // lobbies never hit this. The guest leaves the connection to the game and only
 // creates it itself if the game has not shortly after the session is active.
 void __fastcall ReplicaNewConnectionDetour(void* self, void* address, void* guid, bool incoming) {
-    uint8_t* autoCreate = FieldPointer<uint8_t>(self, rva::kReplicaAutoCreate);
+    uint8_t* autoCreate = FieldPointer<uint8_t>(self, GameOffsets().replicaAutoCreate);
     if (IsReadable(autoCreate, 1)) {
         if (g_guest.Requested() && IsReadable(address, sizeof(g_guestReplica.address)) &&
             IsReadable(guid, sizeof(g_guestReplica.guid))) {
@@ -284,7 +272,7 @@ void EnsureGuestReplicaConnection() {
     if (deferred.activeSince == 0) deferred.activeSince = now;
     constexpr uint64_t kNativeGraceMs = 2000;
     if (now - deferred.activeSince < kNativeGraceMs) return;
-    uint8_t* autoCreate = FieldPointer<uint8_t>(deferred.manager, rva::kReplicaAutoCreate);
+    uint8_t* autoCreate = FieldPointer<uint8_t>(deferred.manager, GameOffsets().replicaAutoCreate);
     *autoCreate = 1;
     g_hooks.replicaNewConnection.Original<NewConnectionCallback>()(
         deferred.manager, deferred.address, deferred.guid, deferred.incoming);
@@ -300,11 +288,11 @@ void __fastcall ObserveHostLobbyWrite(void*, void* key, void* value) {
 }
 
 void SetHostLobbyObserver(void* state, bool add) {
-    void* context = lobby::Context(kLobby, state);
+    void* context = lobby::Context(Lobby(), state);
     if (context == nullptr) return;
     lobby::Delegate observer{reinterpret_cast<uintptr_t>(&ObserveHostLobbyWrite), 0, 0, reinterpret_cast<uintptr_t>(state)};
-    GameFunction<lobby::DelegateListFn>(add ? rva::kDelegateAdd : rva::kDelegateRemove)(
-        FieldPointer<void>(context, kLobby.dataDelegates), &observer);
+    GameFunction<lobby::DelegateListFn>(add ? GameOffsets().delegateAdd : GameOffsets().delegateRemove)(
+        FieldPointer<void>(context, Lobby().dataDelegates), &observer);
     g_observedHostState = add ? state : nullptr;
 }
 
@@ -314,7 +302,7 @@ void __fastcall LocalHostEnterDetour(void* self) {
     BeginHostLobby();
     // The local-host path skips the state that publishes the game version.
     PublishHostLobbyField("HostGameVersion", g_gameVersion);
-    g_hostLobbyActive.store(lobby::Context(kLobby, self) != nullptr, std::memory_order_release);
+    g_hostLobbyActive.store(lobby::Context(Lobby(), self) != nullptr, std::memory_order_release);
     g_hooks.localHostEnter.Original<VoidMethod>()(self);
     SetHostLobbyObserver(self, true);
 }
@@ -339,7 +327,7 @@ void* __fastcall LobbyIdleUpdateDetour(void* state, void* transition) {
     }
 
     bool redirectToConnected = false;
-    if (int* request = lobby::RequestField(kLobby, state)) {
+    if (int* request = lobby::RequestField(Lobby(), state)) {
         redirectToConnected = g_guest.TakeJoinRequest(state, *request);
         if (!redirectToConnected && *request == lobby::kCreate) *request = lobby::kLocalHost;
     }
@@ -348,7 +336,7 @@ void* __fastcall LobbyIdleUpdateDetour(void* state, void* transition) {
     // The guest skips the EOS join states and goes straight to Connected,
     // where the native join routine reads our lobby-data provider.
     if (redirectToConnected && transition != nullptr && IsReadable(transition, 24))
-        *static_cast<uintptr_t*>(transition) = GameBase() + rva::kConnectedStateConstructor;
+        *static_cast<uintptr_t*>(transition) = GameBase() + GameOffsets().connectedStateConstructor;
     return result;
 }
 
@@ -366,7 +354,7 @@ void __fastcall LobbyConnectedExitDetour(void* self) {
 void* __fastcall LobbyConnectedUpdateDetour(void* self, void* transition) {
     if (g_guest.IsGuestLobby(self)) {
         EnsureGuestReplicaConnection();
-        return GameFunction<UpdateMethod>(rva::kLocalHostUpdate)(self, transition);
+        return GameFunction<UpdateMethod>(GameOffsets().localHostUpdate)(self, transition);
     }
     return g_hooks.connectedUpdate.Original<UpdateMethod>()(self, transition);
 }
@@ -378,18 +366,19 @@ void __fastcall MultiplayerIdleEnterDetour(void* self) {
 
 bool InstallHooks() {
     struct Spec { PointerHook& hook; uintptr_t vtable; size_t slot; uintptr_t expected; void* detour; };
+    const Offsets& o = GameOffsets();
     const Spec specs[] = {
-        {g_hooks.lobbyIdleUpdate, rva::kLobbyIdleVtable, 10, rva::kLobbyIdleUpdate, &LobbyIdleUpdateDetour},
-        {g_hooks.localHostEnter, rva::kLocalHostVtable, 5, rva::kLocalHostEnter, &LocalHostEnterDetour},
-        {g_hooks.localHostExit, rva::kLocalHostVtable, 6, rva::kLocalHostExit, &LocalHostExitDetour},
-        {g_hooks.connectedEnter, rva::kConnectedVtable, 5, rva::kConnectedEnter, &LobbyConnectedEnterDetour},
-        {g_hooks.connectedExit, rva::kConnectedVtable, 6, rva::kConnectedExit, &LobbyConnectedExitDetour},
-        {g_hooks.connectedUpdate, rva::kConnectedVtable, 10, rva::kConnectedUpdate, &LobbyConnectedUpdateDetour},
-        {g_hooks.multiplayerIdleEnter, rva::kMultiplayerIdleVtable, 5, rva::kMultiplayerIdleEnter, &MultiplayerIdleEnterDetour},
-        {g_hooks.rakPeerStartup, rva::kRakPeerVtable, 1, rva::kRakPeerStartup, &RakPeerStartupDetour},
-        {g_hooks.networkConnectingEnter, rva::kNetworkConnectingVtable, 5, rva::kNetworkConnectingEnter, &NetworkConnectingEnterDetour},
-        {g_hooks.networkConnectedEnter, rva::kNetworkConnectedVtable, 5, rva::kNetworkConnectedEnter, &NetworkConnectedEnterDetour},
-        {g_hooks.replicaNewConnection, rva::kReplicaManagerVtable, 8, rva::kReplicaOnNewConnection, &ReplicaNewConnectionDetour},
+        {g_hooks.lobbyIdleUpdate, o.lobbyIdleVtable, kStateUpdateSlot, o.lobbyIdleUpdate, &LobbyIdleUpdateDetour},
+        {g_hooks.localHostEnter, o.localHostVtable, kStateEnterSlot, o.localHostEnter, &LocalHostEnterDetour},
+        {g_hooks.localHostExit, o.localHostVtable, kStateExitSlot, o.localHostExit, &LocalHostExitDetour},
+        {g_hooks.connectedEnter, o.connectedVtable, kStateEnterSlot, o.connectedEnter, &LobbyConnectedEnterDetour},
+        {g_hooks.connectedExit, o.connectedVtable, kStateExitSlot, o.connectedExit, &LobbyConnectedExitDetour},
+        {g_hooks.connectedUpdate, o.connectedVtable, kStateUpdateSlot, o.connectedUpdate, &LobbyConnectedUpdateDetour},
+        {g_hooks.multiplayerIdleEnter, o.multiplayerIdleVtable, kStateEnterSlot, o.multiplayerIdleEnter, &MultiplayerIdleEnterDetour},
+        {g_hooks.rakPeerStartup, o.rakPeerVtable, kRakPeerStartupSlot, o.rakPeerStartup, &RakPeerStartupDetour},
+        {g_hooks.networkConnectingEnter, o.networkConnectingVtable, kStateEnterSlot, o.networkConnectingEnter, &NetworkConnectingEnterDetour},
+        {g_hooks.networkConnectedEnter, o.networkConnectedVtable, kStateEnterSlot, o.networkConnectedEnter, &NetworkConnectedEnterDetour},
+        {g_hooks.replicaNewConnection, o.replicaManagerVtable, kReplicaNewConnectionSlot, o.replicaOnNewConnection, &ReplicaNewConnectionDetour},
     };
     for (const Spec& spec : specs) {
         if (!HookVtableSlot(spec.hook, spec.vtable, spec.slot, spec.expected, spec.detour)) {
@@ -419,7 +408,7 @@ public:
     void Init() override {
         m_backend.Init();
         StartMainMenuTracking(this);
-        g_gameVersion = ReadGameVersion();
+        g_gameVersion = CurrentGameBuild().version;
         // The room client delivers guest traffic here; native RakNet keeps UDP 30000.
         StartHostProxy(kHostProxyPort);
         ReportOpenNatToEos();
@@ -438,6 +427,7 @@ public:
         ui::RoomPanelState panel;
         panel.notice = hooks ? "" : "Unsupported game version; crossplay is disabled.";
         panel.backendError = m_backend.Blocker();
+        panel.buildNote = ScannedBuildNote();
         const bool backendReady = panel.backendError.empty();
         panel.room = g_room.Get();
         const bool busy = rooms::IsBusy(panel.room.state);
@@ -481,7 +471,7 @@ public:
     }
 
 private:
-    BackendController m_backend{*this, Storefront::Epic};
+    BackendController m_backend{*this, GameOffsets().backend, GameOffsets().online, GameOffsets().menuCache};
 };
 
 } // namespace

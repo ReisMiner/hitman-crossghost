@@ -42,8 +42,8 @@ void BackendController::Load() {
         }
         m_selected.store(server, std::memory_order_release);
         rooms::SetServerOrigin(std::string(kServers[server].origin));
-        m_session.Attach(m_store);
-        m_menuCache.Attach(m_store);
+        m_session.Attach(m_onlineLayout);
+        m_menuCache.Attach(m_cacheLayout);
     });
 }
 
@@ -54,7 +54,7 @@ bool BackendController::ApplyNow() {
         if (m_stopped) return false;
         origin = kServers[m_running].origin;
     }
-    return m_patch.Apply(m_store, origin);
+    return m_patch.Apply(m_backendLayout, origin);
 }
 
 void BackendController::Init() {
@@ -181,7 +181,7 @@ void BackendController::OnFrameUpdate(const SGameUpdateEvent&) {
 void BackendController::Perform(ServerSwitch::Action action, const std::string& origin) {
     switch (action) {
         case ServerSwitch::Action::ApplyBackend:
-            if (!m_patch.Apply(m_store, origin)) {
+            if (!m_patch.Apply(m_backendLayout, origin)) {
                 std::lock_guard lock(m_mutex);
                 m_switch.Fail(m_patch.Status());
                 m_switchStatus = "Could not switch to " + kServers[m_running].Label() + ". " + m_switch.Reason();

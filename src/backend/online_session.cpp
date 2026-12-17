@@ -1,8 +1,6 @@
 #include "backend/online_session.h"
 
 #include "common/memory.h"
-#include "epic/epic_offsets.h"
-#include "steam/steam_offsets.h"
 
 #include <atomic>
 #include <cstring>
@@ -10,25 +8,6 @@
 
 namespace ghost {
 namespace {
-
-// The values are in the storefront offset headers.
-struct OnlineLayout {
-    uintptr_t request;
-    uintptr_t loginReason;
-    uintptr_t state;          // ZOnlineManager + 0x18
-
-    // Instructions that must encode those globals (RIP-relative).
-    uintptr_t triggerFlowUpdate;   // mov edx, [request]
-    uintptr_t disconnectedCheck;   // cmp [request], 2 ... cmp [state], 5
-    uintptr_t login;               // mov [loginReason], eax; mov [request], 1
-};
-
-constexpr OnlineLayout kEpicOnline{epic::rva::kOnlineRequest, epic::rva::kOnlineLoginReason,
-    epic::rva::kOnlineState, epic::rva::kTriggerFlowUpdateSite, epic::rva::kDisconnectedCheckSite,
-    epic::rva::kLoginSite};
-constexpr OnlineLayout kSteamOnline{steam::rva::kOnlineRequest, steam::rva::kOnlineLoginReason,
-    steam::rva::kOnlineState, steam::rva::kTriggerFlowUpdateSite, steam::rva::kDisconnectedCheckSite,
-    steam::rva::kLoginSite};
 
 // The instruction at rva + start begins with `opcode` and its rel32 at
 // rva + relOffset (ending at rva + end) points at `target`.
@@ -55,10 +34,8 @@ void Store(int32_t* address, int32_t value) { std::atomic_ref<int32_t>(*address)
 
 } // namespace
 
-bool OnlineSession::Attach(Storefront store) {
+bool OnlineSession::Attach(const OnlineLayout& layout) {
     if (Attached()) return true;
-    if (store == Storefront::Unsupported) return false;
-    const OnlineLayout& layout = store == Storefront::Epic ? kEpicOnline : kSteamOnline;
     if (!Verify(layout)) return false;
     m_loginReason = GameAddress<int32_t>(layout.loginReason);
     m_state = GameAddress<int32_t>(layout.state);

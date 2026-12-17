@@ -90,13 +90,13 @@ class VerificationTests(unittest.TestCase):
 
     def test_rtti_class_and_subobject_are_both_required(self):
         image = self.image()
-        self.assertIn("ZLobbyIdle", verifier.check_table(image, "kLobbyIdleVtable", 0x2008))
+        self.assertIn("ZLobbyIdle", verifier.check_table(image, "lobbyIdleVtable", 0x2008))
         with self.assertRaisesRegex(ValueError, "expected ZLobbyJoin"):
-            verifier.check_table(image, "kLobbyJoinVtable", 0x2008)
+            verifier.check_table(image, "lobbyJoinVtable", 0x2008)
         data = fixture()
         struct.pack_into("<I", data, 0x644, 8)
         with self.assertRaisesRegex(ValueError, "COL offset"):
-            verifier.check_table(self.image(data), "kLobbyIdleVtable", 0x2008)
+            verifier.check_table(self.image(data), "lobbyIdleVtable", 0x2008)
 
     def test_corrupt_col_self_reference_is_rejected(self):
         data = fixture()
@@ -123,57 +123,99 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not file-backed"):
             image.bytes(0x2600, 1)
 
-    def test_current_source_parses_without_silently_dropping_hooks(self):
-        for store, count in (("epic", 11), ("steam", 8)):
-            text = verifier.source(ROOT / f"src/{store}/{store}_plugin.cpp")
-            self.assertEqual(len(verifier.hooks(text)), count)
-            with self.assertRaisesRegex(ValueError, "unsupported hook"):
-                verifier.hooks(text.replace("rva::kLobbyIdleVtable,", "rva::kLobbyIdleVtable + 8,"))
+    @staticmethod
+    def header(store):
+        return verifier.source(ROOT / f"src/{store}/{store}_offsets.h")
+
+    @staticmethod
+    def slots(store):
+        return (verifier.slot_constants(verifier.source(ROOT / "src/common/known_build.h")) |
+                verifier.slot_constants(VerificationTests.header(store)))
 
     @staticmethod
     def addresses(store):
-        return verifier.offsets(verifier.source(ROOT / f"src/{store}/{store}_offsets.h"))
+        """The newest kKnownBuilds entry."""
+        return verifier.known_builds(VerificationTests.header(store))[-1][2]
+
+    def test_current_source_parses_without_silently_dropping_hooks(self):
+        for store, count in (("epic", 11), ("steam", 8)):
+            text = verifier.source(ROOT / f"src/{store}/{store}_plugin.cpp")
+            specs = verifier.hooks(text, self.slots(store))
+            self.assertEqual(len(specs), count)
+            self.assertIn(("lobbyIdleUpdate", "lobbyIdleVtable", 10, "lobbyIdleUpdate"), specs)
+            with self.assertRaisesRegex(ValueError, "unsupported hook"):
+                verifier.hooks(text.replace("o.lobbyIdleVtable,", "o.lobbyIdleVtable + 8,"), self.slots(store))
+            with self.assertRaisesRegex(ValueError, "unknown slot constant"):
+                verifier.hooks(text.replace("kStateUpdateSlot,", "kUnknownSlot,"), self.slots(store))
+
+    def test_known_builds_cover_every_field(self):
+        for store in ("epic", "steam"):
+            header = self.header(store)
+            kinds = verifier.field_kinds(header)
+            builds = verifier.known_builds(header)
+            self.assertTrue(builds)
+            for version, sha256, fields in builds:
+                with self.subTest(store=store, version=version):
+                    self.assertRegex(sha256, "^[0-9a-f]{64}$")
+                    self.assertEqual(set(fields), set(kinds))
+            self.assertIn("backend.domain", kinds)
+            self.assertEqual(kinds["lobbyIdleVtable"], "Vtable")
+
+    def test_known_builds_parser_rejects_bad_entries(self):
+        header = self.header("epic")
+        with self.assertRaisesRegex(ValueError, "duplicate initializer"):
+            verifier.known_builds(header.replace(".lobbyIdleUpdate =", ".lobbyIdleVtable =", 1))
+        with self.assertRaisesRegex(ValueError, "unsupported initializer"):
+            verifier.known_builds(header.replace(".lobbyIdleUpdate = 0x", ".lobbyIdleUpdate = 1 + 0x", 1))
+        sha = verifier.known_builds(header)[0][1]
+        with self.assertRaisesRegex(ValueError, "duplicate SHA-256"):
+            entry = re.search(r'\{"[0-9.]+", "' + sha + r'".*?\n    \}\},\n', header, re.S)[0]
+            verifier.known_builds(header.replace(entry, entry + entry))
+        self.assertEqual(verifier.designated(".a = 1, .b = { .c = 0x2, }, .d = 3"), {"a": 1, "b.c": 2, "d": 3})
 
     def test_backend_alternatives_are_read_from_cpp(self):
         text = verifier.source(ROOT / "src/backend/backend_patch.cpp")
+        layouts = verifier.source(ROOT / "src/backend/backend_layouts.h")
         for store in ("epic", "steam"):
             addresses = self.addresses(store)
-            plan = verifier.backend_plan(text, store, addresses)
+            plan = verifier.backend_plan(text, layouts, addresses)
             self.assertEqual(set(plan), {"domain", "auth1", "auth2", "pin", "format", "length", "repositoryCheck",
                                          "skipDynamicResources", "skipDynamicResourcesInit"})
-            self.assertEqual(plan["domain"][0], addresses["kBackendDomain"])
+            self.assertEqual(plan["domain"][0], addresses["backend.domain"])
             self.assertIn(b"https://{0}\0", plan["format"][1])
             self.assertIn(b"http://{0}\0\0", plan["format"][1])
             self.assertEqual(plan["repositoryCheck"][1], [b"\0", b"\1"])
             self.assertEqual(plan["skipDynamicResources"][1], [b"\0", b"\1"])
         changed = text.replace("{0x75, 0x08}", "{0x75, 0x09}")
-        self.assertEqual(verifier.backend_plan(changed, "epic", self.addresses("epic"))["auth1"][1][0], b"\x75\x09")
+        self.assertEqual(verifier.backend_plan(changed, layouts, self.addresses("epic"))["auth1"][1][0], b"\x75\x09")
 
-    def test_layouts_must_name_header_offsets(self):
-        text = verifier.source(ROOT / "src/backend/menu_cache.cpp")
+    def test_layouts_need_every_member_in_the_entry(self):
+        layouts = verifier.source(ROOT / "src/backend/backend_layouts.h")
         for store in ("epic", "steam"):
-            fields = verifier.layout(text, "CacheLayout", f"k{store.title()}Cache", store, self.addresses(store))
+            fields = verifier.layout(layouts, "CacheLayout", self.addresses(store))
             self.assertEqual(set(fields), {"clearSceneSite", "cache", "clear"})
-        raw = text.replace("epic::rva::kPageTemplateCache,", "0x3158cc0,")
-        with self.assertRaisesRegex(ValueError, "is not a epic::rva offset"):
-            verifier.layout(raw, "CacheLayout", "kEpicCache", "epic", self.addresses("epic"))
-        with self.assertRaisesRegex(ValueError, "is not a steam::rva offset"):
-            verifier.layout(text.replace("steam::rva::kPageTemplateCache,", "epic::rva::kPageTemplateCache,"),
-                            "CacheLayout", "kSteamCache", "steam", self.addresses("steam"))
+            self.assertEqual(fields["cache"][0], "menuCache.cache")
+        partial = dict(self.addresses("epic"))
+        del partial["menuCache.cache"]
+        with self.assertRaisesRegex(ValueError, "lacks menuCache.cache"):
+            verifier.layout(layouts, "CacheLayout", partial)
 
     def test_online_checks_are_read_from_cpp(self):
         text = verifier.source(ROOT / "src/backend/online_session.cpp")
+        layouts = verifier.source(ROOT / "src/backend/backend_layouts.h")
         for store in ("epic", "steam"):
-            fields, checks = verifier.online_checks(text, store, self.addresses(store))
+            fields, checks = verifier.online_checks(text, layouts, self.addresses(store))
             self.assertEqual(len(fields), 6)
             self.assertEqual(len(checks), 5)
 
     def test_no_game_addresses_outside_offset_headers(self):
-        # Game updates change only src/epic/epic_offsets.h and src/steam/steam_offsets.h.
-        # Hex literals of five or more digits elsewhere in src/ must be one of
-        # these non-address constants.
+        # Game addresses live only in the kKnownBuilds tables of
+        # src/epic/epic_offsets.h and src/steam/steam_offsets.h (and whatever the
+        # scanner finds at run time). Hex literals of five or more digits
+        # elsewhere in src/ must be one of these non-address constants.
         allowed = {
-            0xf1232e50,   # ZConfigInt name hash (stable across builds)
+            0x175293a7,   # ZConfigInt name hashes (stable across builds)
+            0xf1232e50,
             0xfeef04bd,   # VS_FIXEDFILEINFO signature
             0x3fffffff,   # engine string length mask
             0x80000000,   # engine static string flag

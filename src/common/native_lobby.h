@@ -18,7 +18,7 @@ enum Request : int {
     kJoin = 4,
 };
 
-// Field offsets, from rva::kLobbyContext, kLobbyRequest, kLobbyDataDelegates.
+// Field offsets, from the storefront Offsets (lobbyContext, lobbyRequest, lobbyDataDelegates).
 struct Fields {
     size_t context;         // lobby state: shared lobby context
     size_t request;         // context: pending request (int)

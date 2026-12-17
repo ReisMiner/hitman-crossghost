@@ -114,6 +114,11 @@ RoomPanelAction DrawRoomPanel(const RoomPanelState& state, std::string& joinCode
     if (state.showClose && ImGui::SmallButton("Close room")) action = RoomPanelAction::Close;
     if (!state.notice.empty()) ImGui::TextWrapped("%s", state.notice.c_str());
     if (!state.backendError.empty()) ImGui::TextWrapped("%s", state.backendError.c_str());
+    if (!state.buildNote.empty()) {
+        ImGui::BeginDisabled();
+        ImGui::TextWrapped("%s", state.buildNote.c_str());
+        ImGui::EndDisabled();
+    }
 
     ImGui::Spacing();
     if (const RoomPanelAction saved = DrawSettings(state, joinWidth, server); saved != RoomPanelAction::None)

@@ -1,14 +1,17 @@
 #include "epic/epic_guest.h"
 
 #include "common/native_lobby.h"
-#include "epic/epic_offsets.h"
+#include "game_build.h"
 #include "game_maps.h"
 
 namespace ghost::epic {
 namespace {
 
 // Lobby state fields of this build (common/native_lobby.h).
-constexpr lobby::Fields kLobby{rva::kLobbyContext, rva::kLobbyRequest, rva::kLobbyDataDelegates};
+lobby::Fields Lobby() {
+    const Offsets& o = GameOffsets();
+    return {o.lobbyContext, o.lobbyRequest, o.lobbyDataDelegates};
+}
 
 // Network state value the game writes when leaving a lobby (ZLobbyConnected::OnExit).
 constexpr int kNetworkStateDisconnect = 7;
@@ -76,17 +79,17 @@ void Guest::PollMetadata() {
 }
 
 bool Guest::QueueInviteAccept() {
-    void* stateMachine = ReadPointer(GameAddress(rva::kUIStateMachineRoot + rva::kUIStateMachineOffset));
+    void* stateMachine = ReadPointer(GameAddress(GameOffsets().uiStateMachine));
     if (stateMachine == nullptr) return false;
-    void* uiContext = FieldPointer<void>(stateMachine, rva::kUIContextOffset);
-    if (!IsReadable(uiContext, rva::kUIContextSize)) return false;
+    void* uiContext = FieldPointer<void>(stateMachine, GameOffsets().uiContextOffset);
+    if (!IsReadable(uiContext, GameOffsets().uiContextSize)) return false;
 
     // Same arguments the Steam build uses for an accepted invite: lobby "0" and
     // empty details. The handler queues the join request into the UI flow.
     GameString lobbyId = {1u | kStaticStringFlag, 0, "0"};
     GameString details[2] = {{kStaticStringFlag, 0, ""}, {kStaticStringFlag, 0, ""}};
     using InviteHandler = void(__fastcall*)(void*, GameString*, GameString*);
-    GameFunction<InviteHandler>(rva::kInviteHandler)(uiContext, &lobbyId, details);
+    GameFunction<InviteHandler>(GameOffsets().inviteHandler)(uiContext, &lobbyId, details);
     return true;
 }
 
@@ -94,20 +97,20 @@ bool Guest::TakeJoinRequest(void* idleState, int& request) {
     if (!m_ready.load(std::memory_order_acquire) || m_joinIssued.exchange(true)) return false;
     const int previous = request;
     request = lobby::kJoin;
-    if (RegisterProvider(lobby::Context(kLobby, idleState))) return true;
+    if (RegisterProvider(lobby::Context(Lobby(), idleState))) return true;
     m_joinIssued.store(false);
     request = previous;
     return false;
 }
 
 bool Guest::RegisterProvider(void* lobbyContext) {
-    if (lobbyContext == nullptr || !IsReadable(FieldPointer<void>(lobbyContext, rva::kLobbyDataProviders), 24)) return false;
+    if (lobbyContext == nullptr || !IsReadable(FieldPointer<void>(lobbyContext, GameOffsets().lobbyDataProviders), 24)) return false;
     // Register once per lobby context; the context lives for the whole game session.
     if (m_providerContext.exchange(lobbyContext) == lobbyContext) return true;
     s_instance = this;
     lobby::Delegate provider{reinterpret_cast<uintptr_t>(&ProvideLobbyData), 0, 0, 1};
-    GameFunction<lobby::DelegateListFn>(rva::kDelegateAdd)(
-        FieldPointer<void>(lobbyContext, rva::kLobbyDataProviders), &provider);
+    GameFunction<lobby::DelegateListFn>(GameOffsets().delegateAdd)(
+        FieldPointer<void>(lobbyContext, GameOffsets().lobbyDataProviders), &provider);
     return true;
 }
 
@@ -127,7 +130,7 @@ void __fastcall Guest::ProvideLobbyData(void*, GameString* key, GameString* out)
 }
 
 void Guest::OnLobbyConnectedEnter(void* state) {
-    if (Requested() && lobby::ReadRequest(kLobby, state) == lobby::kJoin)
+    if (Requested() && lobby::ReadRequest(Lobby(), state) == lobby::kJoin)
         m_lobbyState.store(state, std::memory_order_release);
 }
 
@@ -149,12 +152,12 @@ void Guest::EndSession(bool requestNativeLeave) {
     if (requestNativeLeave) {
         // Ask our ZLobbyConnected to leave; its update (LocalHost's) then takes
         // the native Idle transition, whose OnExit disconnects RakNet cleanly.
-        if (int* request = lobby::RequestField(kLobby, m_lobbyState.load(std::memory_order_acquire))) {
+        if (int* request = lobby::RequestField(Lobby(), m_lobbyState.load(std::memory_order_acquire))) {
             *request = lobby::kLeave;
-        } else if (void* network = ReadPointer(GameAddress(rva::kNetworkStatePointer));
-                   network != nullptr && IsReadable(FieldPointer<void>(network, rva::kNetworkStateFlag), 4)) {
-            *FieldPointer<uint8_t>(network, rva::kNetworkStateFlag) = 0;
-            *FieldPointer<int>(network, rva::kNetworkState) = kNetworkStateDisconnect;
+        } else if (void* network = ReadPointer(GameAddress(GameOffsets().networkStatePointer));
+                   network != nullptr && IsReadable(FieldPointer<void>(network, GameOffsets().networkStateFlag), 4)) {
+            *FieldPointer<uint8_t>(network, GameOffsets().networkStateFlag) = 0;
+            *FieldPointer<int>(network, GameOffsets().networkState) = kNetworkStateDisconnect;
         }
     }
     // Clearing these stops Tick/TakeJoinRequest from re-entering the join.

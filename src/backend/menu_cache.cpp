@@ -1,26 +1,12 @@
 #include "backend/menu_cache.h"
 
 #include "common/memory.h"
-#include "epic/epic_offsets.h"
-#include "steam/steam_offsets.h"
 
 #include <cstdint>
 #include <cstring>
 
 namespace ghost {
 namespace {
-
-// The values are in the storefront offset headers.
-struct CacheLayout {
-    uintptr_t clearSceneSite;   // in ZEntitySceneContext::ClearScene: mov byte [rcx+0xa8], 0; lea rcx, cache; call clear
-    uintptr_t cache;            // ZPageTemplateCache instance (static)
-    uintptr_t clear;            // ZPageTemplateCache::Clear
-};
-
-constexpr CacheLayout kEpicCache{
-    epic::rva::kClearScenePageCacheSite, epic::rva::kPageTemplateCache, epic::rva::kPageTemplateCacheClear};
-constexpr CacheLayout kSteamCache{
-    steam::rva::kClearScenePageCacheSite, steam::rva::kPageTemplateCache, steam::rva::kPageTemplateCacheClear};
 
 constexpr uint8_t kSiteOpcodes[] = {0xc6, 0x81, 0xa8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x0d};
 // push rdi; sub rsp, 0x20; mov rdi, rcx; mov [rsp+0x30], rbx; add rcx, 0x48; call
@@ -46,10 +32,8 @@ bool Verify(const CacheLayout& layout) {
 
 } // namespace
 
-bool MenuTemplateCache::Attach(Storefront store) {
+bool MenuTemplateCache::Attach(const CacheLayout& layout) {
     if (Attached()) return true;
-    if (store == Storefront::Unsupported) return false;
-    const CacheLayout& layout = store == Storefront::Epic ? kEpicCache : kSteamCache;
     if (!Verify(layout)) return false;
     m_cache = GameAddress(layout.cache);
     m_clear = GameFunction<ClearFn>(layout.clear);

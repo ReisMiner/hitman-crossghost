@@ -1,6 +1,7 @@
 // ZHMModSDK entry points. One DLL serves both storefronts: the running
-// executable is identified by SHA-256 and the matching implementation is
-// returned directly, so the SDK owns its lifecycle, UI and settings.
+// executable is identified (game_build.h: known builds by SHA-256, any other
+// build by scanning it) and the matching implementation is returned directly,
+// so the SDK owns its lifecycle, UI and settings.
 
 #include "IModSDK.h"
 #include "IPluginInterface.h"
@@ -47,13 +48,19 @@ private:
 };
 
 IPluginInterface* CreatePlugin() {
-    if (GameExecutableSha256().empty())
-        return new UnsupportedPlugin("Could not identify HITMAN executable; no backend loaded.");
-    switch (DetectStorefront()) {
+    const GameBuild& build = CurrentGameBuild();
+    switch (build.store) {
         case Storefront::Epic: return epic::CreatePlugin();
         case Storefront::Steam: return steam::CreatePlugin();
-        default: return new UnsupportedPlugin("Unsupported HITMAN version; no backend loaded.");
+        default: break;
     }
+    std::string reason = build.problem.empty() ? "Unsupported HITMAN version; no backend loaded." : build.problem;
+    // The first few findings, for a bug report.
+    constexpr size_t kShownErrors = 8;
+    for (size_t i = 0; i < build.scanErrors.size() && i < kShownErrors; ++i) reason += "\n- " + build.scanErrors[i];
+    if (build.scanErrors.size() > kShownErrors)
+        reason += "\n- and " + std::to_string(build.scanErrors.size() - kShownErrors) + " more";
+    return new UnsupportedPlugin(std::move(reason));
 }
 
 } // namespace

@@ -3,8 +3,6 @@
 
 #include "backend/backend_patch.h"
 #include "common/memory.h"
-#include "epic/epic_offsets.h"
-#include "steam/steam_offsets.h"
 
 #include <algorithm>
 #include <cstring>
@@ -12,30 +10,6 @@
 
 namespace ghost {
 namespace {
-
-// Patch sites; the values are in the storefront offset headers.
-struct BackendLayout {
-    uintptr_t domain;    // ZConfigString with the backend host name (256-byte buffer)
-    uintptr_t auth1;     // jne skipping the custom-backend authentication path
-    uintptr_t auth2;     // je  skipping the custom-backend authentication path
-    uintptr_t pin;       // jne enforcing IOI's certificate pin
-    uintptr_t format;    // "https://{0}" URL format string
-    uintptr_t length;    // length of that format string
-    uintptr_t repositoryCheck;   // ZConfigInt value; nonzero: online repository / dynamic resource
-                                 // load failures end the login (ZOnlineManager::FetchOperationFailed)
-    uintptr_t skipDynamicResources;       // ZConfigInt value; nonzero: ZUpdateDynamicResourcesState
-                                          // reports success without downloading or mounting anything
-    uintptr_t skipDynamicResourcesInit;   // that ZConfigInt's static initializer
-};
-
-constexpr BackendLayout kEpicLayout{epic::rva::kBackendDomain, epic::rva::kBackendAuthSkip1,
-    epic::rva::kBackendAuthSkip2, epic::rva::kBackendCertPin, epic::rva::kBackendUrlFormat,
-    epic::rva::kBackendUrlFormatLength, epic::rva::kRepositoryCheck, epic::rva::kSkipDynamicResources,
-    epic::rva::kSkipDynamicResourcesInit};
-constexpr BackendLayout kSteamLayout{steam::rva::kBackendDomain, steam::rva::kBackendAuthSkip1,
-    steam::rva::kBackendAuthSkip2, steam::rva::kBackendCertPin, steam::rva::kBackendUrlFormat,
-    steam::rva::kBackendUrlFormatLength, steam::rva::kRepositoryCheck, steam::rva::kSkipDynamicResources,
-    steam::rva::kSkipDynamicResourcesInit};
 
 // The ZConfigInt initializer at `init` registers name hash `hash` and stores
 // its default in `value`: sub rsp, 0x28; mov edx, hash; ... mov dword [rip+rel32], imm32.
@@ -49,8 +23,6 @@ bool IsConfigInt(uintptr_t init, uint32_t hash, uintptr_t value) {
     return code[4] == 0xba && encodedHash == hash && code[0x1c] == 0xc7 && code[0x1d] == 0x05 &&
         init + 0x26 + rel == value;
 }
-
-constexpr uint32_t kSkipDynamicResourcesHash = 0xf1232e50;
 
 using Bytes = std::vector<uint8_t>;
 
@@ -118,16 +90,14 @@ void BackendPatch::RestoreLocked() {
     m_origin.clear();
 }
 
-bool BackendPatch::Apply(Storefront store, const std::string& url) {
+bool BackendPatch::Apply(const BackendLayout& layout, const std::string& url) {
     std::lock_guard lock(m_mutex);
     if (!m_patches.empty()) {
         if (m_origin == url) return true;
         RestoreLocked();   // the plan below expects IOI's configuration
     }
     try {
-        if (store == Storefront::Unsupported) throw std::runtime_error("Unsupported backend executable");
         const ParsedOrigin origin = ParseOrigin(url);
-        const BackendLayout& layout = store == Storefront::Epic ? kEpicLayout : kSteamLayout;
 
         // Build and verify the whole plan before the first write.
         std::vector<Patch> plan;
