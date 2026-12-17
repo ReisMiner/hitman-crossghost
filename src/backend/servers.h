@@ -30,7 +30,7 @@ struct ServerOption {
 
 inline constexpr std::array kServers{
     ServerOption{"eu", "EU", GHOST_DEFAULT_ORIGIN},
-    ServerOption{"us", "US", "http://gm.hitmaps.com"},
+    ServerOption{"us", "US", "https://gm.hitmaps.com"},
 };
 inline constexpr size_t kDefaultServer = 0;
 
