@@ -1,184 +1,98 @@
 # CrossGhost
 
-A [ZHMModSDK](https://github.com/OrfeasZ/ZHMModSDK) mod that lets an Epic players play HITMAN 3 Ghost Mode together with Steam players or other Epic players. Two steam gamers are of course also possible.
-Every map of the [Ghost Mode](https://www.nexusmods.com/hitman3/mods/260) mod is supported.
+CrossGhost is a [ZHMModSDK](https://github.com/OrfeasZ/ZHMModSDK) mod that lets players on Epic Games and Steam play HITMAN 3 Ghost Mode together. Two Epic players or two Steam players can also play with it. Every map of the [Ghost Mode](https://www.nexusmods.com/hitman3/mods/260) mod is supported. The mod connects the game to a [CrossGhost server](https://github.com/ReisMiner/hitman-crossghost-server). Players host and join with five digit room codes, so nobody has to forward ports. These instructions are also on https://hitmanghost.ramon.cc.
 
-## Installation and Usage for Gamers
+## Installation
 
-For instructions visit: https://hitmanghost.ramon.cc
+Below are the complete steps you need to follow to install the CrossGhost multiplayer mod to enable GhostMode. Follow them carefully!
 
-## How it works
+### Downloads
 
+Download everything listed here in the latest version:
+- [ZHMModSDK (choose ZHMModSDK-Release.zip)](https://github.com/OrfeasZ/ZHMModSDK/releases/latest)
+- [Simple Mod Framework](https://github.com/atampy25/simple-mod-framework/releases/latest)
+- [CrossGhost Client DLL](https://github.com/ReisMiner/hitman-crossghost/releases/latest)
+- [Ghost Mode Mod](https://www.nexusmods.com/hitman3/mods/260)
+
+### Setup
+
+1. Install the ZHMModSDK by copying the contents of the only folder inside the zip to the `Retail` folder in the Hitman Installation directory
+   - **Epic Games** default location: `C:\Program Files\Epic Games\HITMAN3\`
+   - **Steam** default location: `C:\Program Files (x86)\Steam\steamapps\common\HITMAN 3`
+2. Copy the `CrossGhost.dll` file inside the `mods` folder in the `Retail` directory
+3. Install Simple Mod Framework by creating a folder in the Hitman installation folder called `Simple Mod Framework` and extracting the zip contents from the SMF download inside this folder.
+4. Run the `Mod manager.cmd` file, go to the enable/disable mods tab, select the GhostMode Assets zip you downloaded and enable and deploy it. Deployment of the mod might take a few minutes.
+5. Run Hitman and open the ZHMModSDK interface with `~` or `^` and toggle the `CrossGhost` Mod on in the Mods Panel.
+6. Then you are on the "logging in" screen where you need to press enter again.
+7. After that, you're ready to host or join a game!
+
+## Usage
+
+Following Steps assume the mod is loaded and you see the Ghost Mode button in the main menu. Furthermore, both players must be connected to the **same** server.
+
+### Hosting a Lobby
+
+1. Select the Ghost Mode button in the game's main menu.
+2. Select "Invite Player" and choose a map to play on
+3. When in the waiting for players screen, open the ZHMModSDK interface and click "host" in the CrossGhost mod panel (you might need to toggle it at the top bar).
+4. Send the lobby code to your friend and wait for him to join.
+5. Click Ready once you see the 2nd player in the lobby.
+6. Good Luck in your match!
+
+### Joining a Lobby
+
+1. In the main menu, open the ZHMModSDK interface and show the panel of the CrossGhost mod. You might need to toggle it at the top bar.
+2. Enter the code from your friend in the text field.
+3. Click join and once in the lobby press ready.
+4. Good Luck in your match!
+
+### Server Switching / Disabling enabling the mod
+
+Both players need to be on the same server. I suggest you choose the one that's closest to you, or the one from HITMAPS, if you want other game modes like roulette too!
+
+To switch the server do the following:
+1. **In the main menu**, open the ZHMModSDK interface and show the panel of the CrossGhost mod.
+2. Open the settings drop down.
+3. Choose the server you want to switch to and click apply.
+4. You're now logged out and need to log back in by accepting the popup and then pressing enter in the start screen again.
+
+For enabling and disabling, toggle the mod in the ZHMModSDK interface whilst **in the main menu** of the game.
+
+### Limitations
+
+- When all targets are killed but no player reached 5 points, the match will softlock and needs to be restarted manually.
+- Changing servers or enabling/disabling the CrossGhost mode while **not** in the main menu will cause the game to behave strangely. In that case it's best to restart the game.
+
+## Add a server
+
+The servers offered in Settings are listed in `src/backend/servers.h`. To add one, add a line like this to `kServers`:
+
+```cpp
+ServerOption{"asia", "Asia", "https://ghost.example.com"},
 ```
-host game (RakNet :30000) ⇄ host proxy (127.0.0.1:30001) ⇄ room client
-    ⇄ CrossGhost server relay (UDP 30002) ⇄
-room client (127.0.0.1:<random>) ⇄ guest game
+
+The first value is the id that is saved in `crossghost.ini`. It must be unique and should never change, or players lose their choice. The second value is the region shown in the menu, and the third is the server origin. The menu shows it as `Asia - ghost.example.com`. The origin must be exactly the same as the `PUBLIC_ORIGIN` of that server, including the scheme and port, and it must not have a path. Otherwise Host fails with a configuration mismatch. The server must also answer on that scheme directly. The room client does not follow redirects, so an HTTP origin breaks if the proxy redirects to HTTPS. `kDefaultServer` is the index used when a player has not picked a server yet. The origin of the EU entry comes from the CMake option `GHOST_PUBLIC_ORIGIN`. After the change, build and release a new DLL. Players only see the new server after they update.
+
+## Build
+
+You need Visual Studio 2022 with the C++ tools, CMake 3.20 or newer, Git, PowerShell 7 and Node.js 20 or newer for the room tunnel test.
+
+```powershell
+./scripts/fetch-deps.ps1     # once, downloads ZHMModSDK 4.2.1 and DirectX-Headers
+./build.ps1                  # builds and copies the DLL to dist/CrossGhost.dll
+ctest --test-dir build -C Release --output-on-failure
 ```
 
-1. **Backend.** At startup the DLL patches the game's backend configuration so
-   both storefronts use the [CrossGhost server](https://git.ramon.cc/ramon/crossghost-server)
-   (`src/backend/`).
-2. **Hosting.** The game's "create lobby" request (EOS or Steam lobby) is
-   rewritten to "local host", a plain RakNet lobby. The plugin records the
-   lobby data the guest will need (map, game mode, host key, version) and
-   serves it through the host proxy (`src/net/host_proxy.*`).
-3. **Room.** Pressing **Host** creates a room on the server and shows its code.
-   The room client (`src/net/room_client.*`) keeps an outbound UDP tunnel to
-   the server's relay, so no inbound ports are needed.
-4. **Joining.** The guest joins the room, fetches the host's lobby metadata
-   through the tunnel (`src/net/metadata_fetcher.*`) and then drives the game's
-   own join flow:
-   - **Epic** (`src/epic/epic_guest.*`): queues a native "accept invite" and
-     serves the metadata through a lobby-data provider.
-   - **Steam** (`src/steam/`): fakes a Steam lobby and Steam P2P session
-     (`steam_lobby_shim.*`) and dispatches a native invite to it.
-5. **Leaving.** When either player leaves, the native RakNet disconnect is
-   relayed before the room closes, so the other side leaves its lobby at once.
+Use `./build.ps1 -NoPublish` to only build into `build/Release`. Close HITMAN before running the tests. The room tunnel test needs a checkout of the server next to this folder in `../localghost`, or you can set `GHOST_LOCALGHOST_DIR`. To install your own build, close the game and run `./scripts/install.ps1 -GameRoot '<game folder>'`. It copies the DLL, backs up older versions and enables CrossGhost in `mods.ini`. Run it as administrator when the game is in Program Files.
 
-## Source layout
+On Linux you can cross compile the same DLL with clang-cl and the MSVC libraries from [xwin](https://github.com/Jake-Shadle/xwin). Run `bash scripts/fetch-deps.sh` and then `bash scripts/build-linux.sh`. This needs clang and lld 19 or newer, CMake, Ninja, Git, unzip and Wine for the tests.
 
-```
-src/plugin_entry.cpp      SDK exports; picks the Epic or Steam implementation
-src/game_build.*          Storefront detection (hashes are in the offset headers)
-src/backend/              Backend-origin patch (replaces the LocalGhost patcher)
-src/common/               Memory access, vtable/IAT hooks, game strings, lobby layout
-src/net/                  Room client, relay protocol, host proxy, metadata codec
-src/epic/                 Epic hooks; epic_offsets.h has everything build-specific
-src/steam/                Steam hooks and lobby shim; steam_offsets.h likewise
-src/ui/room_panel.*       The "CrossGhost" SDK window shared by both builds
-src/update/               Update check against the latest release
-tests/                    Codec/proxy, room tunnel and installer tests
-scripts/                  Dependency download and game installation
-```
+Every merge into `main` starts `.forgejo/workflows/release.yml`. It builds the DLL, runs the tests under Wine and publishes a release. Each release raises the minor version of the newest `vX.Y` tag, so `v1.4` becomes `v1.5`, and that version is built into the DLL for the update check. For a build by hand, pass `-Version v1.5` or tag the commit first. A build without a version never checks for updates.
 
-Game addresses are RVAs for the exact executables above. Everything that
-depends on the game build is in two files: `src/epic/epic_offsets.h` and
-`src/steam/steam_offsets.h` (executable hash, code and data addresses, object
-field offsets; Steam also has the game version it publishes). After a game
-update, re-derive every value there; nothing else in `src/` holds an address,
-and a test fails if one is added elsewhere. Hook installation refuses to run if
-a vtable slot does not contain the expected function. Then check both files
-against the installed executables (no game launch):
+## After a game update
+
+All game addresses are in `src/epic/epic_offsets.h` and `src/steam/steam_offsets.h`. A test fails if an address is added anywhere else. The server does not check the game version, so only these two files need to change. After a game update, find the new values and check both files against the installed games without starting them:
 
 ```powershell
 python scripts/verify-game-build.py --epic '<Epic>\Retail\HITMAN3.exe' --steam '<Steam>\Retail\HITMAN3.exe'
 ```
-
-The room service does not check the game version, so game updates need no
-server change. It only checks the room protocol version (`kProtocol` in
-`src/net/room_client.cpp`, `PROTOCOL` in the server's `ghostRooms/service.mjs`),
-which changes only when the room protocol itself does.
-
-## Build
-
-Native Windows requirements: Visual Studio 2022 (x64 C++), CMake 3.20+, Git,
-PowerShell 7, and Node.js 20+ for the room tunnel test.
-
-```powershell
-./scripts/fetch-deps.ps1          # once: ZHMModSDK 4.2.1 and DirectX-Headers
-./build.ps1 -NoPublish            # build/Release/CrossGhost.dll
-./build.ps1                       # also copies the DLL to dist/
-ctest --test-dir build -C Release --output-on-failure
-```
-
-`-PublicOrigin` sets the default (EU) CrossGhost server compiled into the DLL
-(default `https://hitmanghost.ramon.cc`). `-Version` sets the release tag
-compiled into the DLL for the update check (`v1.4` or `v1.4.1`); without it the
-build uses the `v*` tag on the checked-out commit, and an untagged build gets
-none and never checks for updates. The servers offered in Settings are
-listed in `src/backend/servers.h`. Close HITMAN before running the tests; they
-bind UDP 30000. The `room-tunnel` test needs a [crossghost-server](https://git.ramon.cc/ramon/crossghost-server)
-checkout next to this folder (`../localghost`, or set `GHOST_LOCALGHOST_DIR`).
-
-### Building on Linux
-
-The same MSVC-ABI DLL can be cross-compiled on Linux with clang-cl, lld-link
-and the MSVC CRT/Windows SDK from [xwin](https://github.com/Jake-Shadle/xwin):
-
-```bash
-# once: unpack the CRT and Windows SDK (or set XWIN_ROOT)
-xwin --accept-license --cache-dir /root/.xwin-cache splat --output /xwin
-
-bash scripts/fetch-deps.sh
-bash scripts/build-linux.sh        # dist/CrossGhost.dll
-ctest --test-dir build-linux --output-on-failure
-```
-
-Requirements: clang/lld 19+, CMake 3.20+, Ninja, Git, unzip, and Wine for the
-tests. `CONFIG`, `GHOST_PUBLIC_ORIGIN`, `BUILD_DIR` and `XWIN_ROOT` can be set as
-environment variables. The `install-script` and `room-tunnel` tests need a
-native Windows host, so only `relay-metadata` runs here.
-
-## Releases
-
-Merging to `main` runs `.forgejo/workflows/release.yml` on a `docker` runner in
-`messense/cargo-xwin:0.23.1` (clang 19, lld, CMake, Ninja and Wine). It installs
-the xwin MSVC CRT/Windows SDK, cross-builds `dist/CrossGhost.dll`, runs the
-tests under Wine and publishes a release with the DLL attached. Each release
-bumps the minor number of the highest `vX.Y` tag (`v1.3.1` -> `v1.4`), and that
-tag is compiled into the DLL (`GHOST_VERSION`). For a release made by hand,
-create the tag first or pass `-Version`/`GHOST_VERSION`, otherwise its DLL never
-offers updates. The release notes are generated from the commits since the previous
-release, including the merge request numbers referenced in their titles.
-
-## Install
-
-Install the same DLL on both PCs. ZHMModSDK 4.2.1 and Ghost Mode mod must
-already be installed. Close HITMAN, then (elevated for Program Files):
-
-```powershell
-./scripts/install.ps1 -GameRoot 'C:\Program Files\Epic Games\HITMAN3'
-./scripts/install.ps1 -GameRoot 'C:\Program Files (x86)\Steam\steamapps\common\HITMAN 3'
-```
-
-The script copies `dist/CrossGhost.dll` into `Retail/mods`, backs up older
-plugin DLLs (including the pre-rename `GhostCrossplay.dll`) and enables
-`[CrossGhost]` in `Retail/mods.ini`.
-
-## Use
-
-- **Host:** open Ghost Mode and choose a map. In the **CrossGhost** SDK
-  window press **Host** and share the room code.
-- **Join:** open Ghost Mode, enter the code in the **CrossGhost** window
-  and press **Join**.
-- **Server:** open **Settings** at the bottom of the window, choose
-  EU (`hitmanghost.ramon.cc`, the default) or US (`gm.hitmaps.com`) and press
-  **Apply**. Both players must use the same server. The choice is saved in
-  `Retail/mods/crossghost.ini`.
-- **Switching without a restart:** the game reads its backend when it logs in.
-  When the game is already logged in (CrossGhost enabled in the SDK mod list,
-  or another server applied in Settings), CrossGhost waits until you are on the
-  main menu with no room open, then logs the game out and in again to the new
-  server, after emptying the game's cache of main menu layouts so the new
-  server's tiles appear. Each server has its own profile, so the game then
-  shows its "profile changed" message and returns to the start page. Host and Join are
-  unavailable until it has finished.
-- **Disabling:** CrossGhost restores IOI's backend. On the main menu it then
-  logs the game out and in again to IOI the same way, with the same "profile
-  changed" message. CrossGhost then stays loaded but inactive until the game
-  exits (unloading it mid-session made the game freeze and close), so close
-  the game before replacing `CrossGhost.dll`. Disabled during a mission, the
-  game stays on the CrossGhost server until its next login.
-- **Dynamic resources:** at login the game downloads a resource package from
-  its backend and cannot swap it later in the same session. The CrossGhost
-  servers only send an empty placeholder, so while CrossGhost is active the
-  game skips that step and keeps IOI's package (or none, when the game started
-  with CrossGhost). IOI's item data then still loads after switching back.
-
-- **Updates:** when the mod loads it asks git.ramon.cc for the latest release
-  (`/api/v1/repos/ramon/crossghost/releases/latest`). If that release is newer
-  than the installed DLL, a small window appears whenever the SDK menu is
-  open, until **Later** or **Open Nexus Mods** is pressed (once per game
-  session). **Open Nexus Mods** opens
-  https://www.nexusmods.com/hitman3/mods/1521 in the browser. The check sends
-  no data beyond the request itself and stays silent when offline.
-
-Do not run the Epic and Steam games on the same PC at the same time; both use
-UDP 30000 and 30001.
-
-## Upgrading from GhostCrossplay.dll
-
-The plugin was renamed from `GhostCrossplay.dll` to `CrossGhost.dll`. Delete
-`Retail/mods/GhostCrossplay.dll` (or run `scripts/install.ps1`, which backs it
-up) so the old and new plugin never load together, then enable **CrossGhost**
-in the ZHMModSDK mod list.
