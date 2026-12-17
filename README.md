@@ -46,6 +46,7 @@ src/net/                  Room client, relay protocol, host proxy, metadata code
 src/epic/                 Epic hooks; epic_offsets.h has everything build-specific
 src/steam/                Steam hooks and lobby shim; steam_offsets.h likewise
 src/ui/room_panel.*       The "CrossGhost" SDK window shared by both builds
+src/update/               Update check against the latest release
 tests/                    Codec/proxy, room tunnel and installer tests
 scripts/                  Dependency download and game installation
 ```
@@ -81,7 +82,10 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 `-PublicOrigin` sets the default (EU) CrossGhost server compiled into the DLL
-(default `https://hitmanghost.ramon.cc`). The servers offered in Settings are
+(default `https://hitmanghost.ramon.cc`). `-Version` sets the release tag
+compiled into the DLL for the update check (`v1.4` or `v1.4.1`); without it the
+build uses the `v*` tag on the checked-out commit, and an untagged build gets
+none and never checks for updates. The servers offered in Settings are
 listed in `src/backend/servers.h`. Close HITMAN before running the tests; they
 bind UDP 30000. The `room-tunnel` test needs a [crossghost-server](https://git.ramon.cc/ramon/crossghost-server)
 checkout next to this folder (`../localghost`, or set `GHOST_LOCALGHOST_DIR`).
@@ -110,8 +114,11 @@ native Windows host, so only `relay-metadata` runs here.
 Merging to `main` runs `.forgejo/workflows/release.yml` on a `docker` runner in
 `messense/cargo-xwin:0.23.1` (clang 19, lld, CMake, Ninja and Wine). It installs
 the xwin MSVC CRT/Windows SDK, cross-builds `dist/CrossGhost.dll`, runs the
-tests under Wine and publishes a `v0.<run_number>` release with the DLL
-attached. The release notes are generated from the commits since the previous
+tests under Wine and publishes a release with the DLL attached. Each release
+bumps the minor number of the highest `vX.Y` tag (`v1.3.1` -> `v1.4`), and that
+tag is compiled into the DLL (`GHOST_VERSION`). For a release made by hand,
+create the tag first or pass `-Version`/`GHOST_VERSION`, otherwise its DLL never
+offers updates. The release notes are generated from the commits since the previous
 release, including the merge request numbers referenced in their titles.
 
 ## Install
@@ -157,6 +164,14 @@ plugin DLLs (including the pre-rename `GhostCrossplay.dll`) and enables
   servers only send an empty placeholder, so while CrossGhost is active the
   game skips that step and keeps IOI's package (or none, when the game started
   with CrossGhost). IOI's item data then still loads after switching back.
+
+- **Updates:** when the mod loads it asks git.ramon.cc for the latest release
+  (`/api/v1/repos/ramon/crossghost/releases/latest`). If that release is newer
+  than the installed DLL, a small window appears whenever the SDK menu is
+  open, until **Later** or **Open Nexus Mods** is pressed (once per game
+  session). **Open Nexus Mods** opens
+  https://www.nexusmods.com/hitman3/mods/1521 in the browser. The check sends
+  no data beyond the request itself and stays silent when offline.
 
 Do not run the Epic and Steam games on the same PC at the same time; both use
 UDP 30000 and 30001.

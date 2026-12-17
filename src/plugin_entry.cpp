@@ -7,6 +7,7 @@
 
 #include "game_build.h"
 #include "plugin_entry.h"
+#include "update/update_check.h"
 
 #include <Windows.h>
 
@@ -35,6 +36,9 @@ class UnsupportedPlugin final : public IPluginInterface {
 public:
     explicit UnsupportedPlugin(std::string reason) : m_reason(std::move(reason)) {}
     ~UnsupportedPlugin() override { PluginDeleted(this); }
+
+    // An unsupported game build is when a newer CrossGhost matters most.
+    void OnDrawUI(bool hasFocus) override { update::DrawNotice(hasFocus); }
 
     void OnDrawMenu() override {
         if (ImGui::Begin("CrossGhost", nullptr, ImGuiWindowFlags_NoCollapse))
@@ -66,6 +70,7 @@ void PluginDeleted(IPluginInterface* plugin) {
 
 extern "C" __declspec(dllexport) IPluginInterface* GetPluginInterface() {
     ghost::PinModule();
+    ghost::update::StartCheck();
     if (ghost::g_instance == nullptr) ghost::g_instance = ghost::CreatePlugin();
     return ghost::g_instance;
 }

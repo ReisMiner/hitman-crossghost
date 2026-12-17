@@ -26,6 +26,7 @@
 #include "steam/steam_lobby_shim.h"
 #include "steam/steam_offsets.h"
 #include "ui/room_panel.h"
+#include "update/update_check.h"
 
 #include <atomic>
 #include <mutex>
@@ -423,6 +424,8 @@ public:
         });
         if (!g_hooksInstalled.load()) InstallHooks();
     }
+
+    void OnDrawUI(bool hasFocus) override { update::DrawNotice(hasFocus); }
 
     void OnDrawMenu() override {
         const bool hooks = g_hooksInstalled.load();

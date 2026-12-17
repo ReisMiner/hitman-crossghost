@@ -23,6 +23,7 @@
 #include "net/room_client.h"
 #include "plugin_entry.h"
 #include "ui/room_panel.h"
+#include "update/update_check.h"
 
 #include <atomic>
 #include <cstring>
@@ -431,7 +432,10 @@ public:
         if (!g_hooksInstalled.load(std::memory_order_acquire)) InstallHooks();
     }
 
-    void OnDrawUI(bool) override { g_roomClose.Tick(g_room); }
+    void OnDrawUI(bool hasFocus) override {
+        g_roomClose.Tick(g_room);
+        update::DrawNotice(hasFocus);
+    }
 
     void OnDrawMenu() override {
         const bool hooks = g_hooksInstalled.load(std::memory_order_acquire);

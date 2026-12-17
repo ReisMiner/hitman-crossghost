@@ -117,6 +117,10 @@ jobs:
         run: bash scripts/fetch-deps.sh
 
       - name: Build DLL
+        env:
+          # The tag this run publishes; empty when the commit is already
+          # released, and build-linux.sh then uses that release's tag.
+          GHOST_VERSION: ${{ steps.version.outputs.version }}
         run: bash scripts/build-linux.sh
 
       - name: Run tests
